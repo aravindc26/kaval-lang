@@ -288,7 +288,7 @@ impl P {
         self.next();
         let name = self.type_name()?;
         self.want("{")?;
-        let mut t = Table { name, fields: vec![], allows: vec![], uniques: vec![], pos };
+        let mut t = Table { name, fields: vec![], allows: vec![], uniques: vec![], promises: vec![], pos };
         while !self.eat("}") {
             let p = self.pos();
             if self.kw("allow") && !matches!(self.peek2(), T::Sym(":")) {
@@ -316,6 +316,20 @@ impl P {
                 let end = self.t[self.i - 1].1.line;
                 let src = self.lines[p.line - 1..end].iter().map(|s| s.trim()).collect::<Vec<_>>().join(" ");
                 t.allows.push(Allow { act, fields, who, only, cond, pos: p, src });
+            } else if self.kw("promise") && !matches!(self.peek2(), T::Sym(":")) {
+                self.next();
+                let k = if self.kw("locked") && matches!(self.peek2(), T::Id(s) if s == "once") { self.next(); self.next(); Keep::Locked(self.bin(0)?) }
+                    else if matches!(self.peek2(), T::Id(s) if s == "goes") {
+                        let f = self.ident()?;
+                        self.next();
+                        let mut v = vec![self.ident()?];
+                        while self.eat(",") { v.push(self.ident()?); }
+                        Keep::Goes(f, v)
+                    } else { Keep::Always(self.bin(0)?) };
+                let end = self.t[self.i - 1].1;
+                let src = if end.line == p.line { self.lines[p.line - 1].chars().skip(p.col - 1).collect::<String>() } else { self.lines[p.line - 1..end.line].iter().map(|s| s.trim()).collect::<Vec<_>>().join(" ") };
+                let src = src.trim_start().trim_start_matches("promise").split("//").next().unwrap_or("").trim().trim_end_matches('}').trim().to_string();
+                t.promises.push(Promise { k, pos: p, src });
             } else if self.kw("unique") && matches!(self.peek2(), T::Sym("(")) {
                 self.next(); self.next();
                 let mut v = vec![];
@@ -327,9 +341,12 @@ impl P {
                 self.want(":")?;
                 let ty = self.ty()?;
                 let unique = !matches!(self.peek2(), T::Sym("(")) && self.eat_kw("unique");
+                let any_case = unique && self.eat_kw("any") && { self.want_kw("case")?; true };
                 let default = if self.eat("=") { Some(self.expr()?) } else { None };
-                let unique = unique || !matches!(self.peek2(), T::Sym("(")) && self.eat_kw("unique");
-                t.fields.push(Field { name, ty, unique, default, pos: p });
+                let late = !unique && !matches!(self.peek2(), T::Sym("(")) && self.eat_kw("unique");
+                let any_case = any_case || late && self.eat_kw("any") && { self.want_kw("case")?; true };
+                let unique = unique || late;
+                t.fields.push(Field { name, ty, unique, any_case, default, pos: p });
                 self.eat(",");
             }
         }

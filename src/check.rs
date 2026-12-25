@@ -29,7 +29,8 @@ impl Q {
 
 pub struct C {
     pub p: Program, pub enums: HashMap<String, Vec<String>>, pub shapes: HashMap<String, Vec<Param>>, pub tables: BTreeMap<String, Table>,
-    pub comps: HashMap<String, crate::ui::Comp>, pub asks: BTreeSet<usize>, pub js_fns: BTreeSet<String>, live: bool, pub funcs: Vec<(String, Vec<Ty>, Ty)>, pub diags: Vec<Diag>, authority: BTreeSet<(String, Pos)>, user: String, pub gates: BTreeSet<String>, forms: BTreeSet<usize>, power: BTreeSet<(String, String, Pos)>, guesses: bool, fn_guess: BTreeSet<String>, login_page: Option<String>, menu: Vec<Stmt>, specs: Vec<(bool, Vec<String>, i64, String, String, Option<(i64, i64)>)>,
+    pub comps: HashMap<String, crate::ui::Comp>, pub asks: BTreeSet<usize>, pub js_fns: BTreeSet<String>, /// (table, which promise) -> the places that could break it
+    pub kept: BTreeMap<(String, usize), BTreeSet<String>>, live: bool, pub funcs: Vec<(String, Vec<Ty>, Ty)>, pub diags: Vec<Diag>, authority: BTreeSet<(String, Pos)>, pub user: String, pub gates: BTreeSet<String>, forms: BTreeSet<usize>, power: BTreeSet<(String, String, Pos)>, guesses: bool, fn_guess: BTreeSet<String>, login_page: Option<String>, menu: Vec<Stmt>, specs: Vec<(bool, Vec<String>, i64, String, String, Option<(i64, i64)>)>,
 }
 
 pub fn tname(t: &Ty) -> String {
@@ -92,7 +93,7 @@ fn returns(b: &[Stmt]) -> bool {
 
 impl C {
     pub fn new(p: Program) -> C {
-        C { p, enums: HashMap::new(), shapes: HashMap::new(), tables: BTreeMap::new(), comps: HashMap::new(), asks: BTreeSet::new(), js_fns: BTreeSet::new(), live: false, funcs: vec![], diags: vec![], authority: BTreeSet::new(), user: String::new(), gates: BTreeSet::new(), forms: BTreeSet::new(), power: BTreeSet::new(), guesses: false, fn_guess: BTreeSet::new(), login_page: None, menu: vec![], specs: vec![] }
+        C { p, enums: HashMap::new(), shapes: HashMap::new(), tables: BTreeMap::new(), comps: HashMap::new(), asks: BTreeSet::new(), js_fns: BTreeSet::new(), kept: BTreeMap::new(), live: false, funcs: vec![], diags: vec![], authority: BTreeSet::new(), user: String::new(), gates: BTreeSet::new(), forms: BTreeSet::new(), power: BTreeSet::new(), guesses: false, fn_guess: BTreeSet::new(), login_page: None, menu: vec![], specs: vec![] }
     }
     pub fn d(&mut self, code: &'static str, owasp: &'static str, pos: Pos, msg: impl Into<String>, help: impl Into<String>) {
         if !self.diags.iter().any(|x| x.code == code && x.pos == pos) { self.diags.push(Diag { code, owasp, pos, msg: msg.into(), help: help.into() }); }
@@ -324,6 +325,29 @@ impl C {
             E::Call(n, v) if n == "now" && v.is_empty() => (Ty::DateTime, "now()".into()),
             E::Call(n, v) if n == "today" && v.is_empty() => (Ty::Date, "((now() AT TIME ZONE 'UTC')::date)".into()),
             _ => bad(self, "this can't be used here"),
+        }
+    }
+    /// The type of something written inside a table, about one of its rows.
+    pub fn rule_type(&mut self, t: &str, e: &Expr) -> Ty {
+        match &e.k {
+            E::Var(f) => match self.field(t, f) { Some(x) => x, None => { self.d("K003", "", e.pos, format!("`{t}` has no field `{f}`"), ""); Ty::Err } },
+            E::Bin(op @ (Op::Add | Op::Sub | Op::Mul), a, b) => match (base(&self.rule_type(t, a)), base(&self.rule_type(t, b)), op) {
+                (Ty::Err, _, _) | (_, Ty::Err, _) => Ty::Err, (Ty::Int(_), Ty::Int(_), _) => Ty::Int(None),
+                (Ty::Money(_), Ty::Money(_), Op::Add | Op::Sub) | (Ty::Money(_), Ty::Int(_), Op::Mul) | (Ty::Int(_), Ty::Money(_), Op::Mul) => Ty::Money(None),
+                (x, y, _) => { self.d("K002", "", e.pos, format!("this doesn't work on {} and {}", tname(&x), tname(&y)), ""); Ty::Err } },
+            E::Bin(Op::And | Op::Or, a, b) => { for x in [a, b] { let y = self.rule_type(t, x); self.want_bool(&if let Ty::Opt(y) = y { *y } else { y }, x); } Ty::Bool }
+            E::Bin(op, a, b) => {
+                let (x, y) = (self.rule_type(t, a), self.rule_type(t, b));
+                if x == Ty::None || y == Ty::None { let z = if x == Ty::None { y } else { x }; if !matches!(z, Ty::Opt(_) | Ty::Err) { self.d("K002", "", e.pos, format!("{} is never none", tname(&z)), ""); } else if !matches!(op, Op::Eq | Op::Ne) { self.d("K002", "", e.pos, "none can only be compared with `is` or `is not`", ""); } }
+                else if x != Ty::Err && y != Ty::Err { self.comparable(*op, &base(&x), a, &base(&y), b, e.pos); }
+                Ty::Bool
+            }
+            E::Not(a) => { let x = self.rule_type(t, a); self.want_bool(&if let Ty::Opt(y) = x { *y } else { x }, a); Ty::Bool }
+            E::Neg(a) => { let x = base(&self.rule_type(t, a)); if !matches!(x, Ty::Int(_) | Ty::Money(_) | Ty::Err) { self.d("K002", "", e.pos, format!("can't negate {}", tname(&x)), ""); return Ty::Err; } x }
+            E::Call(..) => { let E::Call(_, v) = &e.k else { return Ty::Err }; let x = self.rule_type(t, &v[0]); if !matches!(base(&x), Ty::Text(_) | Ty::Err) || sealed(&x) { self.d("K002", "", e.pos, format!("len() works on text, not {}", tname(&x)), ""); return Ty::Err; } Ty::Int(None) }
+            E::Int(n) => Ty::Int(Some((*n, *n))), E::Str(_) => Ty::Text(None), E::Bool(_) => Ty::Bool, E::None => Ty::None,
+            E::Field(b, v) => { let E::Var(n) = &b.k else { return Ty::Err }; if !self.enums[n].contains(v) { self.d("K003", "", e.pos, format!("`{n}` has no value `{v}`"), ""); return Ty::Err; } Ty::Enum(n.clone()) }
+            _ => Ty::Err,
         }
     }
     fn col(&mut self, src: Option<(String, String)>, f: &str, pos: Pos) -> (Ty, String) {
@@ -1002,6 +1026,7 @@ impl C {
                 if t.fields.iter().filter(|x| x.name == f.name).count() > 1 { self.d("K004", "", f.pos, format!("`{}` is listed twice", f.name), ""); }
                 if matches!(unopt(&f.ty), Ty::List(_) | Ty::Shape(_) | Ty::Ok | Ty::Row(_)) { self.d("K002", "", f.pos, format!("a column can't be {}", tname(&f.ty)), "use another table"); }
                 if *unopt(&f.ty) == Ty::Password && (t.name != self.user || f.name != "password" || f.ty != Ty::Password) { self.d("K203", A07, f.pos, "Password only belongs in the auth table, as `password: Password`", "for other secrets use Secret<Text(..)>"); }
+                if f.any_case && !matches!(unopt(&f.ty), Ty::Text(_) | Ty::Email) { self.d("K002", "", f.pos, format!("`any case` only makes sense for text, and `{}` is {}", f.name, tname(&f.ty)), "remove `any case`"); }
                 if f.unique && sealed(&f.ty) { self.d("K201", A04, f.pos, "a secret can't be unique, because that would reveal when two match", "remove `unique`"); }
                 if sealed(&f.ty) && f.default.is_some() { self.d("K201", A04, f.pos, "a secret can't have a default written in the code", "remove the default"); }
             }
@@ -1054,6 +1079,7 @@ impl C {
                 }
             }
         }
+        for t in self.tables.clone().values() { self.promises(t); }
         for t in self.tables.clone().values() { for a in &t.allows {
             if let Some(o) = &a.only {
                 if !self.p.routes.iter().any(|r| format!("{} {}", r.method, r.path) == *o) { self.d("K003", "", a.pos, format!("there is no `{o}`"), "write the endpoint exactly as it is declared"); }
@@ -1131,6 +1157,7 @@ impl C {
                 }
             }
         }
+        if self.diags.is_empty() { self.prove(); }
         self.diags.sort_by_key(|d| d.pos);
         if !self.diags.is_empty() { return None; }
         Some(Out { schema: self.schema(&order), main: self.main(&auth, body, routes, &css, &ui), js: ui })
@@ -1326,8 +1353,12 @@ impl C {
                     _ => String::new(),
                 };
                 if !ck.is_empty() { let _ = writeln!(o, "ALTER TABLE {} ADD {ck};", tbl(n)); }
-                if f.unique { let _ = writeln!(o, "ALTER TABLE {} ADD UNIQUE (\"{c}\");", tbl(n)); }
+                if matches!(unopt(&f.ty), Ty::Text(_) | Ty::Email) { let _ = writeln!(o, "DROP INDEX IF EXISTS \"kv_{n}_{c}_any_case\";"); }
+                if f.any_case { let _ = writeln!(o, "CREATE UNIQUE INDEX \"kv_{n}_{c}_any_case\" ON {} (lower(\"{c}\"));", tbl(n)); }
+                else if f.unique { let _ = writeln!(o, "ALTER TABLE {} ADD UNIQUE (\"{c}\");", tbl(n)); }
             }
+            // Promises are proven when the program is built. This is a second lock, and it checks rows from before the promise.
+            for (i, p) in t.promises.iter().enumerate() { if let Keep::Always(e) = &p.k { let _ = writeln!(o, "ALTER TABLE {} ADD CONSTRAINT \"promise {i}: {}\" CHECK ({});", tbl(n), p.src.chars().filter(|c| *c != '"').take(40).collect::<String>().replace('\\', ""), self.promise_sql(e)); } }
             for u in &t.uniques { let _ = writeln!(o, "ALTER TABLE {} ADD UNIQUE ({});", tbl(n), u.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ")); }
             // A column that is no longer used stays, but stops being required.
             let _ = writeln!(o, "DO $$ DECLARE c record; BEGIN FOR c IN SELECT attname FROM pg_attribute WHERE attrelid = '{}'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull AND attname NOT IN ({}) LOOP EXECUTE format('ALTER TABLE {} ALTER COLUMN %I DROP NOT NULL', c.attname); END LOOP; END $$;", tbl(n), names.join(", "), tbl(n));

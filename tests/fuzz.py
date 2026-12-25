@@ -1,7 +1,7 @@
 """Breaks good programs at random. The compiler must never crash, and whatever it accepts must build."""
 import random, re, subprocess, sys, os, tempfile
 K, N = sys.argv[1], int(sys.argv[2])
-random.seed(7); src = [open(f).read() for f in ("examples/portal.kv", "tests/everything.kv", "tests/live.kv")]
+random.seed(7); src = [open(f).read() for f in ("examples/portal.kv", "tests/everything.kv", "tests/live.kv", "tests/promises.kv")]
 tok = [re.findall(r'"(?:\\.|[^"\\])*"|//.*|\w+|\s+|[^\w\s]', s) for s in src]
 crash, passed = 0, []
 f = tempfile.mktemp(suffix=".kv")

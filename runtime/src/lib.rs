@@ -42,6 +42,7 @@ impl From<tokio_postgres::Error> for Fail {
         match e.code() {
             Some(c) if *c == SqlState::T_R_SERIALIZATION_FAILURE || *c == SqlState::T_R_DEADLOCK_DETECTED => Fail { retry: true, ..fail(503, "Busy, please try again") },
             Some(c) if *c == SqlState::UNIQUE_VIOLATION => fail(409, "This already exists"),
+            Some(c) if *c == SqlState::CHECK_VIOLATION => fail(409, "This would break a rule of this app"),
             Some(c) if *c == SqlState::FOREIGN_KEY_VIOLATION => fail(409, "This is linked to something else"),
             Some(c) => broken(format!("database error {}", c.code())),
             None => broken("database connection or data error"),
@@ -918,6 +919,7 @@ async fn setup(c: &tokio_postgres::Client, conf: &Conf, want: &[u8]) {
         let _ = c.batch_execute("ROLLBACK").await;
         stop(&match e.as_db_error() {
             Some(d) if *d.code() == SqlState::NOT_NULL_VIOLATION => format!("nothing was changed. `{}` is a new required field, but {} already has rows. Give it a default, or make it optional with `?`", d.column().unwrap_or("?"), bare(d.table())),
+            Some(d) if *d.code() == SqlState::CHECK_VIOLATION && d.constraint().map_or(false, |c| c.starts_with("promise ")) => format!("nothing was changed. Some rows in {} already break the new promise `{}`. Correct them first", bare(d.table()), d.constraint().and_then(|c| c.split_once(": ")).map_or("?", |c| c.1)),
             Some(d) if *d.code() == SqlState::CHECK_VIOLATION => format!("nothing was changed. Some rows in {} break the new limits ({})", bare(d.table()), d.constraint().unwrap_or("?").trim_start_matches("kv_")),
             Some(d) if *d.code() == SqlState::UNIQUE_VIOLATION => "nothing was changed. A field became unique, but some rows already share a value".into(),
             Some(d) => format!("nothing was changed. {}", d.message()), None => format!("nothing was changed. {e}") });

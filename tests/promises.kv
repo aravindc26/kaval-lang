@@ -1,0 +1,108 @@
+app "shop"
+rate 100000 per minute
+timeout 10 seconds
+auth User { signup(username, nick) session 1 day login_attempts 500 per 1 minute password_min 12 }
+enum Status { draft, paid, shipped, cancelled }
+enum Role { member, admin }
+
+table User {
+  email: Email unique
+  password: Password
+  username: Text(3..20) unique any case
+  nick: Text(3..20) unique
+  role: Role = Role.member
+  allow read if id is caller
+}
+table Wallet {
+  owner: User = caller
+  balance: Money(-1_000_000..1_000_000) = 0
+  top: Money(0..1_000_000) = 1000
+  promise balance >= 0
+  promise balance <= top
+  allow read if owner is caller
+  allow create if owner is caller
+  allow update(balance, top) if owner is caller
+}
+table Order {
+  owner: User = caller
+  total: Money(0..1_000_000)
+  refunded: Money(0..1_000_000) = 0
+  status: Status = Status.draft
+  coupon: Text(0..20)?
+  cap: Money(0..1_000_000)?
+  promise refunded <= total
+  promise status goes draft, paid, shipped
+  promise status goes paid, cancelled
+  promise locked once status is Status.shipped
+  promise coupon is none or len(coupon) >= 4
+  promise cap is none or refunded <= cap
+  allow read if owner is caller
+  allow create if owner is caller
+  allow update(refunded, status, coupon, total) if owner is caller
+  allow delete if owner is caller
+}
+
+fn grow(n: Money, rate: Int) -> Money { return n * (100 + rate) / 100 }
+
+post /wallets -> Wallet { return insert Wallet {} }
+get /wallets/:id (id: Id<Wallet>) -> Wallet { return find Wallet(id) else fail 404 }
+post /wallets/:id/spend (id: Id<Wallet>, amount: Money(1..1_000_000)) -> Wallet {
+  let w = find Wallet(id) else fail 404
+  require amount <= w.balance else fail 409 "Not enough money"
+  return update w { balance: w.balance - amount }
+}
+post /wallets/:id/fill (id: Id<Wallet>, amount: Money(1..1_000_000)) -> Wallet {
+  let w = find Wallet(id) else fail 404
+  if w.balance + amount > w.top { fail 409 "Full" }
+  return update w { balance: w.balance + amount }
+}
+post /wallets/:id/interest (id: Id<Wallet>, rate: Int(0..100)) -> Wallet {
+  let w = find Wallet(id) else fail 404
+  let next = grow(grow(w.balance, rate), rate)
+  require next <= w.top else fail 409 "Over the limit"
+  return update w { balance: next }
+}
+post /wallets/:id/half (id: Id<Wallet>) -> Wallet {
+  let w = find Wallet(id) else fail 404
+  return update w { balance: w.balance / 2, top: w.top - w.top / 7 }
+}
+post /move (a: Id<Wallet>, b: Id<Wallet>, amount: Money(1..1_000_000)) -> Wallet {
+  let x = find Wallet(a) else fail 404
+  require x.balance >= amount else fail 409 "Not enough money"
+  update x { balance: x.balance - amount }
+  let y = find Wallet(b) else fail 404
+  require y.balance + amount <= y.top else fail 409 "Full"
+  return update y { balance: y.balance + amount }
+}
+post /orders (total: Money(0..1_000_000), coupon: Text(4..20)?, cap: Money(0..1_000_000)?) -> Order { return insert Order { total, coupon, cap } }
+get /orders/:id (id: Id<Order>) -> Order { return find Order(id) else fail 404 }
+post /orders/:id/refund (id: Id<Order>, amount: Money(1..1_000_000), whole: Bool) -> Order {
+  let o = find Order(id) else fail 404
+  require o.status is Status.paid else fail 409 "Only paid orders"
+  let left = o.total - o.refunded
+  let back = o.refunded + amount
+  require back <= (o.cap else o.total) else fail 409 "Over the cap"
+  if whole { require left is amount else fail 409 "Not all of it" } else { require amount <= left else fail 409 "Too much" }
+  return update o { refunded: back }
+}
+post /orders/:id/pay (id: Id<Order>) -> Order {
+  let o = find Order(id) else fail 404
+  require o.status is Status.draft else fail 409 "Already paid"
+  return update o { status: Status.paid }
+}
+post /orders/:id/end (id: Id<Order>, status: Status) -> Order {
+  let o = find Order(id) else fail 404
+  require o.status is Status.paid else fail 409 "Not paid"
+  require status is Status.shipped or status is Status.cancelled else fail 409 "Not possible"
+  return update o { status }
+}
+post /orders/:id/coupon (id: Id<Order>, coupon: Text(0..20)) -> Order {
+  let o = find Order(id) else fail 404
+  require o.status is not Status.shipped and len(coupon) > 3 else fail 409 "Too late or too short"
+  return update o { coupon }
+}
+delete /orders/:id (id: Id<Order>) {
+  let o = find Order(id) else fail 404
+  require o.status is not Status.shipped else fail 409 "Already shipped"
+  delete o
+}

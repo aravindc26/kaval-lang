@@ -14,6 +14,7 @@ app() { # program, name: build it, start it with an empty data folder
 off() { kill $P; wait $P 2>/dev/null; }
 trap 'kill ${P:-0} 2>/dev/null; wait 2>/dev/null; rm -rf "${W:?}"' EXIT
 say "programs that must be refused"; check python3 tests/reject.py $K
+say "promises"; check python3 tests/promise.py $K
 say "every feature"; app tests/everything.kv every; check python3 tests/smoke.py; off
 say "accounts and email"; export SITE_URL=http://localhost:8099 SMTP_URL=smtp://localhost:2525; app tests/mail.kv mail; check python3 tests/accounts.py $W/mail.log; off; unset SITE_URL SMTP_URL
 if [ -n "$PG" ]; then say "changing an app that has data"; psql "$PG/postgres" -qc "drop database if exists kvtest_change" -c "create database kvtest_change" 2>&1 | grep -v NOTICE; check tests/change.sh $K $PG/kvtest_change; psql "$PG/postgres" -qc "drop database if exists kvtest_change"; fi

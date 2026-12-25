@@ -73,7 +73,8 @@ pub enum Goto { Page(String, Fields), Web(String) }
 pub struct Item { pub name: String, pub fixed: Option<Expr>, pub label: Option<String>, pub start: Option<Expr>, pub pick: Option<(Expr, String)>, pub pos: Pos }
 
 #[derive(Clone, Debug)]
-pub struct Field { pub name: String, pub ty: Ty, pub unique: bool, pub default: Option<Expr>, pub pos: Pos }
+pub struct Field { pub name: String, pub ty: Ty, pub unique: bool, /// "Ravi" and "ravi" count as the same
+    pub any_case: bool, pub default: Option<Expr>, pub pos: Pos }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act { Read, Create, Update, Delete }
@@ -85,7 +86,15 @@ pub struct Allow { pub act: Act, pub fields: Vec<String>, pub who: Who, /// The 
     pub only: Option<String>, pub cond: Option<Expr>, pub pos: Pos, pub src: String }
 
 #[derive(Clone, Debug)]
-pub struct Table { pub name: String, pub fields: Vec<Field>, pub allows: Vec<Allow>, pub uniques: Vec<Vec<String>>, pub pos: Pos }
+pub struct Table { pub name: String, pub fields: Vec<Field>, pub allows: Vec<Allow>, pub uniques: Vec<Vec<String>>, pub promises: Vec<Promise>, pub pos: Pos }
+
+/// Something that is true for every row of a table, always.
+#[derive(Clone, Debug)]
+pub struct Promise { pub k: Keep, pub pos: Pos, pub src: String }
+#[derive(Clone, Debug)]
+pub enum Keep { Always(Expr), /// This field only moves to the next value in the list.
+    Goes(String, Vec<String>), /// Once this is true, the row never changes again.
+    Locked(Expr) }
 
 #[derive(Clone, Debug)]
 pub struct Auth {

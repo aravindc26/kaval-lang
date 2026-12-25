@@ -3,6 +3,7 @@ mod ast;
 mod check;
 mod css;
 mod parse;
+mod prove;
 mod tools;
 mod ui;
 use ast::*;
@@ -55,6 +56,10 @@ fn audit(c: &check::C) {
         println!("{}{}", t.name, if c.gates.contains(&t.name) { "   <-- rows here give people access to other tables" } else { "" });
         if t.allows.is_empty() { println!("  (closed: nobody can touch it)"); }
         for a in &t.allows { println!("  {} {}", match a.who { Who::Public => "EVERYONE ", Who::SignedIn => "ANY LOGIN", Who::Rule => "         " }, a.src); }
+        for (i, x) in t.promises.iter().enumerate() {
+            let at = c.kept.get(&(t.name.clone(), i)).map_or(String::from("nothing changes these rows in a way that matters"), |v| format!("checked in {}", v.iter().cloned().collect::<Vec<_>>().join(", ")));
+            println!("  PROMISE   {}   <-- always true, {at}", x.src);
+        }
         println!();
     }
     println!("Pages and endpoints that need no login:");

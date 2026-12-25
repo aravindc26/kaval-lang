@@ -5,7 +5,7 @@
 **The secure language for web apps.** Database, backend, screens and styles in one file, and one install.
 If a listed security check is missing, the program does not compile.
 
-**Status: v0.3, an early version.** Heavily tested, but no outside security expert has reviewed it yet. Don't put real customer data in it until that is done.
+**Status: v0.4, an early version.** Heavily tested, but no outside security expert has reviewed it yet. Don't put real customer data in it until that is done.
 
 ## What it looks like
 
@@ -147,6 +147,41 @@ table User {
 - Endpoints are served under `/api`, so `get /invoices` is `/api/invoices`. Pages keep their own path.
 - Signup, login, logout, password change and reset, email checks and two-step login are built in, under `/api/auth`.
 
+### Promises
+
+A promise is something that must always be true for every row. If any path through your code could break one, the program does not compile.
+
+```
+table Order {
+  total: Money(0..10_000_000)
+  refunded: Money(0..10_000_000) = 0
+  status: Status = Status.draft
+
+  promise refunded <= total                      // a limit
+  promise status goes draft, paid, shipped       // no skipping, no going back
+  promise locked once status is Status.shipped   // never changed or deleted again
+}
+```
+
+Forget the check in a refund endpoint, and you get:
+
+```
+error K901: this can break the promise `refunded <= total`, for example when `amount` is 1 and `o.total` is 0 and `o.refunded` is 0
+   = fix: add this line before it: `require o.refunded + amount <= o.total else fail 409 "Not possible"`
+```
+
+- `goes` can be written more than once, for branches: add `promise status goes paid, cancelled`. New rows start at the first value of the first line.
+- When the maths is too hard to follow, like a number times a number, Kaval says it can't be sure (K902). Check the result with `require` and it compiles.
+- A promise is about one row. To limit a total over many rows, keep the total in one row.
+- When you add a promise to an app that has data, the old rows are checked first. If one breaks it, the update is refused.
+- `kaval audit` lists every promise and the endpoints it was checked in.
+
+`unique` treats "Ravi" and "ravi" as different. `unique any case` treats them as the same:
+
+```
+username: Text(3..20) unique any case
+```
+
 ### Pages
 
 | Part | Example |
@@ -219,7 +254,7 @@ What the compiler refuses: raw HTML, outside scripts and files, secrets in the b
 | A03 Supply chain | **Partly.** Programs can't import packages. The parts inside Kaval are locked to exact versions, but still need updates. |
 | A04 Cryptography | **Both.** Argon2id passwords, encrypted `Secret` columns, Secrets can't be returned, logged or compared. |
 | A05 Injection | **Compiler.** No way to write raw SQL, HTML, scripts or shell commands. Pages without components run no scripts at all. Pages with components run only Kaval's own. |
-| A06 Insecure design | **Partly.** Limits are required on inputs, lists, requests and time. Two requests can't race each other. It can't judge your business rules. |
+| A06 Insecure design | **Partly.** Limits are required on inputs, lists, requests and time. Two requests can't race each other. Promises are proven for every path. It can't know about a rule you didn't write. |
 | A07 Login | **Both.** Guess limits that can't be used to lock people out, session expiry, minimum length, email checks, password reset, two-step login. |
 | A08 Integrity | **Partly.** Locked builds and strict input. Signing and releasing are up to you. |
 | A09 Logging | **Partly.** Every change and refusal is logged, without secrets. Email alerts for errors and attacks. Keeping and watching the logs is up to you. |
@@ -227,7 +262,7 @@ What the compiler refuses: raw HTML, outside scripts and files, secrets in the b
 
 ## Known limits
 
-- **A wrong rule still compiles.** An endpoint named in `only in` is trusted to use its rule well, so read those endpoints too. `allow read for everyone` is legal. Read the `kaval audit` output.
+- **A wrong rule or promise still compiles.** Kaval checks that your code keeps your rules, not that the rules are right. An endpoint named in `only in` is trusted to use its rule well, so read those endpoints too. `allow read for everyone` is legal. Read the `kaval audit` output.
 - Without `email_from`, signup reveals that an address is taken, and addresses are not checked. `unique` fields always reveal that a value is taken.
 - Someone guessing from the same network as the owner can block logins from that network for a while.
 - An update can't rename a field or change its type. Add a new field instead.
