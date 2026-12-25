@@ -2,6 +2,8 @@
 name = "kaval"
 version = "0.2.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/aravindc26/kaval-lang"
 description = "A small typed language for web apps. Compiles to Rust. Insecure code does not compile."
 
 [dependencies]

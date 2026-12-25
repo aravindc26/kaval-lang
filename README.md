@@ -196,3 +196,7 @@ python3 tests/accounts.py app.log                                   # email, res
 python3 tests/browser.py /tmp                                       # a person using it, needs Playwright
 python3 tests/smoke.py                                              # every endpoint of tests/everything.kv, port 8099
 ```
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
