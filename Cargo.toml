@@ -1,0 +1,7 @@
+[package]
+name = "kaval"
+version = "0.2.0"
+edition = "2021"
+description = "A small typed language for web apps. Compiles to Rust. Insecure code does not compile."
+
+[dependencies]

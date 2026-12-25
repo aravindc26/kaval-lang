@@ -1,0 +1,13 @@
+app "mailer"
+rate 2000 per minute
+timeout 10 seconds
+alerts_to "owner@ex.com"
+auth User { signup(name) session 1 hour login_attempts 5 per 15 minutes password_min 12 two_step email_from "no-reply@ex.com" link_expiry 1 hour }
+table User { email: Email unique
+  password: Password
+  name: Text(1..80)
+  allow read if id is caller }
+get /me -> User { return find User(caller) else fail 404 }
+public page /login { title "Log in" form login then / }
+public page /join { title "Join" form signup then /login }
+page / { title "Home of", caller.name link "Account" to /_account }

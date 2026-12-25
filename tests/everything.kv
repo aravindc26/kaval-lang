@@ -1,0 +1,83 @@
+// Uses every feature once, to check that the generated Rust always compiles.
+app "every thing \"quoted\" {} \\ ok"
+rate 100 per 2 minutes
+timeout 5 seconds
+auth Person { signup(nick, born, tone, code) session 7 days login_attempts 3 per 1 hour password_min 8 two_step }
+enum Tone { type, self_, match }
+shape Card { id: Id<Item>, tone: Tone?, when: DateTime, tags: [Item], boss: Person?, n: Int?, link: Id<Item>? }
+table Person {
+  email: Email unique
+  password: Password
+  nick: Text(1..20)?
+  born: DateTime?
+  tone: Tone = Tone.match
+  code: Secret<Text(1..9)>?
+  staff: Bool = false
+  allow read if id is caller or caller.staff is true
+  allow update(nick, born, code) if id is caller
+  allow delete if id is caller
+}
+table Item {
+  owner: Person = caller
+  parent: Item?
+  tone: Tone?
+  mood: Tone = Tone.type
+  at: DateTime = now()
+  due: DateTime?
+  on: Date = today()
+  off: Date?
+  score: Int(-5..5) = -1
+  open: Bool = true
+  note: Text(0..50) = "it's \"fine\" \\ $1"
+  mail: Email?
+  allow read if owner is caller or caller.staff is true
+  allow read for everyone if not open and due is not none and score >= 0 and at < now()
+  allow create if owner is caller
+  allow update(tone, mood, due, score, open, note, mail) if owner is caller
+  allow update(note) if caller.staff is true
+  allow delete if owner is caller and (parent is none or parent.owner is caller)
+}
+table Guest { name: Text(1..30), mail: Email, item: Item?
+  allow create for everyone
+  allow read for any login }
+fn sign(n: Int) -> Int { if n < 0 { return -1 } else if n is 0 { return 0 } else { return 1 } }
+fn twice(n: Int) -> Int { return sign(n) * 2 + n % 3 - (n / 2) }
+fn shout(t: Text, at: DateTime) -> Text { let now2 = now()
+  if at < now2 and len(t) > 2 { return lower(t) + "!" }
+  return t }
+public post /guest (name: Text(1..30), mail: Email, item: Id<Item>?) -> Guest { return insert Guest { name, mail, item } }
+public get /open (tone: Tone?, since: DateTime?, all_of: Bool?) -> [Item] {
+  return all Item where (tone is none or .tone is tone) and (since is none or .at > since) and .open is not (all_of else true) order by at desc limit 10 }
+post /days (on: Date, off: Date?, item: Id<Item>?) -> Item { let i = insert Item { on, off, parent: item }
+  require i.on >= today() or i.off is none else fail 400 "past"
+  return i }
+get /paged (n: Int(1..50)?) -> [Item] { return all Item limit 1 page (n else 1) }
+get /days/:on (on: Date, off: Date?) -> [Item] { return all Item where .on is on and (off is none or .off < off) order by on limit 9 }
+public page /login { title "Log in" form login }
+page /days (on: Date?) { title "Days", today()
+  for i in all Item where on is none or .on is on limit 9 { link i.on, i.off to /days (on: i.on) form post /days { on from i.on off from i.off item pick from (all Item limit 5) by on } } }
+get /items/:id/:tone/:n (id: Id<Item>, tone: Tone, n: Int(-3..3)) -> Card {
+  let item = find Item(id) else fail 404 "gone \"now\""
+  let first = find Item where .tone is tone and .id is not id
+  let boss = find Person(caller)
+  let parent = item.parent
+  if parent is not none { log "has parent", parent, item.tone, n, true, now() }
+  let some = exists Item where .score > n
+  require some or n is 0 else fail 409
+  return Card { id: item.id, tone: item.tone, when: item.at, tags: all Item limit 3, boss, n: twice(sum Item.score), link: none } }
+post /items (parent: Id<Item>?, tone: Tone?, due: DateTime?, mail: Email?) -> Item {
+  let item = insert Item { parent, tone, due, mail, score: 2 }
+  let done = update item { due: none, tone: Tone.self_, open: false }
+  return update done { note: shout("ABC", now()), score: done.score - 1 } }
+put /me (code: Secret<Text(1..9)>?, nick: Text(1..20)?) -> Id<Person> at most 9 per 2 hours {
+  let me = find Person(caller) else fail 404
+  if code is not none { let c = code else fail 400
+    let old = me.code else c
+    require matches(old, c) else fail 403 "no" }
+  update me { nick, code }
+  return caller }
+delete /me { let me = find Person(caller) else fail 404
+  delete me }
+table Tag { who: Person
+  allow create for any login }
+post /tag (who: Id<Person>) { insert Tag { who } }

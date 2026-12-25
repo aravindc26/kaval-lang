@@ -1,0 +1,261 @@
+// A small client portal: teams, invoices, and an admin.
+
+app "client-portal"
+rate 600 per minute
+timeout 10 seconds
+
+auth User {
+  signup(name)
+  session 12 hours
+  login_attempts 5 per 15 minutes
+  password_min 12
+  two_step
+}
+
+enum Role { member, admin }
+enum Status { draft, sent, paid }
+
+table User {
+  email: Email unique
+  password: Password
+  name: Text(1..80)
+  role: Role = Role.member
+
+  allow read if id is caller or caller.role is Role.admin
+  allow read for any login only in post /teams/:team/members
+  allow update(name) if id is caller
+  allow update(role) if caller.role is Role.admin
+}
+
+table Team {
+  owner: User = caller
+  name: Text(1..80)
+
+  allow read if owner is caller or exists Member where .team is id and .user is caller
+  allow create if owner is caller
+}
+
+table Member {
+  team: Team
+  user: User
+  unique(team, user)
+
+  allow read if user is caller or team.owner is caller
+  allow create if team.owner is caller
+  allow delete if user is caller or team.owner is caller
+}
+
+table Invoice {
+  team: Team
+  title: Text(1..120)
+  quantity: Int(1..1000)
+  price: Money(1..10_000_000)
+  status: Status = Status.draft
+  pin: Secret<Text(4..20)>?
+
+  allow read if team.owner is caller or exists Member where .team is team and .user is caller
+  allow create if team.owner is caller
+  allow update(title, status) if team.owner is caller and status is not Status.paid
+  allow delete if team.owner is caller and status is Status.draft
+}
+
+table Notice {
+  title: Text(1..120)
+  live: Bool = false
+
+  allow read for everyone if live
+  allow create if caller.role is Role.admin
+}
+
+table Wallet {
+  owner: User = caller
+  balance: Money(0..10_000_000) = 1000
+
+  allow read if owner is caller
+  allow create if owner is caller
+  allow update(balance) only in post /wallet/:id/spend if owner is caller
+}
+
+shape Summary {
+  invoices: Int
+  billed: Money
+  note: Text
+}
+
+fn total(quantity: Int, price: Money) -> Money {
+  return price * quantity
+}
+
+fn describe(amount: Money) -> Text {
+  if amount > 100_000 { return "large" }
+  return "small"
+}
+
+public get /notices -> [Notice] {
+  return all Notice limit 20
+}
+
+get /me -> User {
+  return find User(caller) else fail 404
+}
+
+patch /me (name: Text(1..80)) -> User {
+  let me = find User(caller) else fail 404
+  return update me { name }
+}
+
+post /users/:id/role (id: Id<User>, role: Role) -> User {
+  let user = find User(id) else fail 404
+  return update user { role }
+}
+
+post /teams (name: Text(1..80)) -> Team {
+  return insert Team { name }
+}
+
+post /teams/:team/members (team: Id<Team>, user: Id<User>) -> Member {
+  return insert Member { team, user }
+}
+
+post /invoices (team: Id<Team>, title: Text(1..120), quantity: Int(1..1000), price: Money(1..10_000_000), pin: Secret<Text(4..20)>?) -> Invoice {
+  let invoice = insert Invoice { team, title, quantity, price, pin }
+  log "invoice made", invoice.id, total(quantity, price)
+  return invoice
+}
+
+get /invoices (search: Text(0..120)?, status: Status?, most: Int(1..100)?) -> [Invoice] {
+  return all Invoice
+    where (status is none or .status is status) and (search is none or .title is search)
+    order by title
+    limit (most else 100)
+}
+
+get /invoices/:id (id: Id<Invoice>) -> Invoice {
+  return find Invoice(id) else fail 404
+}
+
+patch /invoices/:id (id: Id<Invoice>, title: Text(1..120)?, status: Status?) -> Invoice {
+  let invoice = find Invoice(id) else fail 404
+  return update invoice { title: title else invoice.title, status: status else invoice.status }
+}
+
+delete /invoices/:id (id: Id<Invoice>) {
+  let invoice = find Invoice(id) else fail 404
+  delete invoice
+}
+
+post /invoices/:id/unlock (id: Id<Invoice>, pin: Secret<Text(4..20)>) at most 5 per 15 minutes {
+  let invoice = find Invoice(id) else fail 404
+  let saved = invoice.pin else fail 404 "This invoice has no pin"
+  require matches(saved, pin) else fail 403 "Wrong pin"
+}
+
+get /summary -> Summary {
+  let billed = sum Invoice.price where .status is not Status.draft
+  return Summary { invoices: count Invoice, billed, note: describe(billed) }
+}
+
+post /notices (title: Text(1..120), live: Bool) -> Notice {
+  return insert Notice { title, live }
+}
+
+post /wallet -> Wallet {
+  return insert Wallet {}
+}
+
+post /wallet/:id/spend (id: Id<Wallet>, amount: Money(1..10_000)) -> Wallet {
+  let wallet = find Wallet(id) else fail 404
+  require wallet.balance >= amount else fail 409 "Not enough money"
+  return update wallet { balance: wallet.balance - amount }
+}
+
+// ---- pages ----
+
+accent "#0b6b5c"
+
+menu {
+  link "Invoices" to /
+  link "Teams" to /teams
+  link "Account" to /_account
+  form logout
+}
+
+public page /login {
+  title "Log in"
+  form login then /
+  text "New here?"
+  link "Make an account" to /join
+}
+
+public page /join {
+  title "Make an account"
+  form signup { name as "Your name" } then /login
+}
+
+public page /news {
+  title "News"
+  for notice in all Notice limit 20 {
+    card { text notice.title }
+  } empty { text "Nothing yet." }
+}
+
+page / (status: Status?, number: Int(1..1000)?) {
+  let here = number else 1
+  title "Invoices"
+  let teams = all Team where .owner is caller limit 50
+
+  row {
+    link "All" to /
+    link "Drafts" to / (status: Status.draft)
+    link "Paid" to / (status: Status.paid)
+  }
+  for invoice in all Invoice where status is none or .status is status limit 20 page here {
+    card {
+      link invoice.title to /invoice/:id (id: invoice.id)
+      row { text "₹", total(invoice.quantity, invoice.price)  text invoice.status }
+    }
+  } empty { text "No invoices yet." }
+  row {
+    if here > 1 { link "Newer" to / (status: status, number: here - 1) }
+    if (count Invoice where status is none or .status is status) > here * 20 { link "Older" to / (status: status, number: here + 1) }
+  }
+
+  heading "New invoice"
+  form post /invoices {
+    team pick from teams by name
+    title as "What is it for?"
+    quantity from 1
+    price as "Price each (₹)"
+    pin as "Pin to unlock it"
+  } button "Create invoice"
+}
+
+page /invoice/:id (id: Id<Invoice>) {
+  let invoice = find Invoice(id) else fail 404 "There is no such invoice"
+  let team = find Team(invoice.team) else fail 404
+  title invoice.title
+  text "For", team.name
+  text invoice.quantity, "x ₹", invoice.price, "= ₹", total(invoice.quantity, invoice.price)
+  text "Status:", invoice.status
+
+  if team.owner is caller and invoice.status is not Status.paid {
+    heading "Edit"
+    form patch /invoices/:id {
+      id: invoice.id
+      title from invoice.title
+      status from invoice.status
+    } button "Save changes"
+    if invoice.status is Status.draft {
+      form delete /invoices/:id { id: invoice.id } button "Delete invoice" then /
+    }
+  }
+}
+
+page /teams {
+  title "Teams"
+  for team in all Team limit 50 {
+    card { text team.name }
+  } empty { text "You are not in a team yet." }
+  heading "New team"
+  form post /teams { name as "Team name" } button "Create team"
+}

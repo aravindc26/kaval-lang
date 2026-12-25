@@ -1,0 +1,30 @@
+* { box-sizing: border-box; margin: 0; }
+body { font: 1rem/1.55 system-ui, sans-serif; color: #1c2321; background: #fff; }
+header { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: center; padding: .9rem 1.25rem; border-bottom: 1px solid #dde3e0; }
+nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; flex: 1; }
+nav form { margin: 0 0 0 auto; }
+.brand { font-weight: 700; color: inherit; text-decoration: none; }
+main { max-width: 42rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin-bottom: 1rem; }
+h2 { font-size: 1.15rem; margin: 2rem 0 .75rem; }
+p { margin-bottom: .5rem; overflow-wrap: anywhere; }
+a { color: var(--accent); overflow-wrap: anywhere; }
+small { color: #5a6662; font-weight: 400; }
+.card { border: 1px solid #dde3e0; border-radius: .5rem; padding: 1rem; margin-bottom: .75rem; }
+.card h2 { margin-top: 0; }
+.card > :last-child { margin-bottom: 0; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; margin-bottom: .5rem; }
+.row p, .row form { margin: 0; }
+form { margin: 0 0 1rem; }
+label { display: block; font-weight: 600; margin: .9rem 0 .3rem; }
+.tick { font-weight: 400; }
+input:not([type=checkbox]):not([type=hidden]), select, textarea { width: 100%; font: inherit; color: inherit; background: #fff; padding: .6rem .7rem; border: 1px solid #87938f; border-radius: .4rem; min-height: 2.75rem; }
+button { font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 1px solid var(--accent); border-radius: .4rem; padding: .55rem 1.1rem; margin-top: 1rem; min-height: 2.75rem; cursor: pointer; }
+button.quiet { margin-top: 0; color: var(--accent); background: transparent; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 30rem) { .brand { flex-basis: 100%; } nav { flex-basis: 100%; } nav button { min-height: 2.5rem; padding: .35rem .8rem; } }
+.note { padding: .7rem .9rem; border-radius: .4rem; border: 1px solid; margin-bottom: 1rem; }
+.bad { color: #8c1d18; border-color: #d9a5a2; background: #fdf3f2; }
+.good { color: #14532d; border-color: #a3cdb1; background: #f1f9f3; }
+.qr { display: block; width: 13rem; margin: 1rem 0; border: 1px solid #dde3e0; }
+form > small { display: block; margin-top: .3rem; }
