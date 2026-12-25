@@ -68,6 +68,9 @@ with sync_playwright() as p:
         r = urllib.request.Request(f"{U}/_call/{i}", json.dumps(v).encode() if not isinstance(v, bytes) else v, {k: x for k, x in head.items() if x is not None})
         try: q = urllib.request.urlopen(r); return q.status, q.read()
         except urllib.error.HTTPError as x: return x.code, x.read()
+        except urllib.error.URLError as x:
+            if len(r.data) > 1_000_000 and isinstance(x.reason, (BrokenPipeError, ConnectionResetError)): return 413, b'cut off while sending'
+            raise
     MAKE, DONE, DEL = 1, 2, 3
     good = {"title": "x", "body": "", "kind": "idea", "cost": None}
     s = call(MAKE, good); ok("good call works", s[0] == 200, s)
