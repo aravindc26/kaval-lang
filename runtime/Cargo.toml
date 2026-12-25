@@ -1,14 +1,17 @@
 [package]
-name = "kaval-app"
-version = "0.1.0"
+name = "kaval_rt"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
 argon2 = "0.5"
 axum = "0.8"
+bytes = "1"
 chacha20poly1305 = "0.10"
 base64 = "0.22"
 deadpool-postgres = "0.14"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 hmac = "0.12"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-native-certs"] }
@@ -20,7 +23,8 @@ serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "signal"] }
+tar = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "signal", "io-util", "io-std"] }
 tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-jiff-0_2"] }
 tokio-postgres-rustls = "0.13"
 uuid = { version = "1", features = ["v4", "serde"] }

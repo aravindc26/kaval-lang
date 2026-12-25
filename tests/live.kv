@@ -1,0 +1,116 @@
+app "live"
+rate 6000 per minute
+timeout 10 seconds
+
+auth User {
+  signup(name)
+  session 7 days
+  login_attempts 50 per 15 minutes
+  password_min 12
+}
+enum Kind { idea, todo }
+
+table User {
+  email: Email unique
+  password: Password
+  name: Text(1..80)
+  allow read if id is caller
+}
+table Note {
+  owner: User = caller
+  title: Text(1..40)
+  body: Text(0..5000)
+  kind: Kind = Kind.idea
+  cost: Money(0..100_000)?
+  done: Bool = false
+  allow read if owner is caller
+  allow create if owner is caller
+  allow update(done, title) if owner is caller
+  allow delete if owner is caller
+}
+
+fn half(n: Int) -> Int { return n / 2 }
+
+get /notes -> [Note] { return all Note limit 100 }
+post /notes (title: Text(1..40), body: Text(0..5000), kind: Kind, cost: Money(0..100_000)?) -> Note {
+  require title is not "bad" else fail 422 "Pick a better title"
+  return insert Note { title, body, kind, cost }
+}
+post /notes/:id/done (id: Id<Note>, done: Bool) -> Note {
+  let n = find Note(id) else fail 404
+  return update n { done }
+}
+delete /notes/:id (id: Id<Note>) {
+  let n = find Note(id) else fail 404
+  delete n
+}
+public get /hello (name: Text(0..40)) -> Text(0..60) { return "Hello " + name }
+
+animation Pop { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: none; } }
+style Board { display: grid; gap: 1rem; background: rgb(1, 2, 3); on phone { gap: .5rem; } }
+style Done { opacity: .5; text-decoration: line-through; animation: Pop .2s; }
+style Loud { color: rgb(200, 0, 0); on hover { color: rgb(0, 200, 0); } }
+
+component NoteRow (note: Note) sends removed(Note), changed(Note) {
+  state sure = false
+  card style Done if note.done {
+    heading note.title
+    text note.body
+    if note.cost is not none { text "Cost", note.cost }
+    button "Toggle" { let n = call post /notes/:id/done (id: note.id, done: not note.done)
+      send changed(n) }
+    if sure { button "Really delete" style Loud { call delete /notes/:id (id: note.id)
+      send removed(note) } }
+    else { button "Delete" { sure = true } }
+    link "Open" to /note/:id (id: note.id)
+  }
+}
+
+component Board (start: [Note], who: Text(1..80)) {
+  state notes = start
+  state title = ""
+  state body = ""
+  state kind = Kind.idea
+  state cost: Money(0..100_000)? = none
+  state look = ""
+  state problem: Text(0..200)? = none
+  state clicks = 0
+
+  heading "Notes for", who
+  text "Total", len(notes), "half", half(len(notes)), "clicks", clicks
+  box style Board {
+    input look as "Search"
+    for note in notes where contains(note.title, look) {
+      show NoteRow (note) on removed n { notes = remove(notes, n) } on changed n { notes = replace(notes, n) }
+    } empty { text "Nothing here" }
+  }
+  if problem is not none { text "Problem:", problem }
+  input title
+  input body
+  input kind
+  input cost
+  button "Add" {
+    problem = none
+    let note = call post /notes (title, body, kind, cost) else { problem = error }
+    notes = add(notes, note)
+    title = ""
+    body = ""
+  }
+  button "Clicks" { clicks = clicks + 1 }
+  button "Home" { go to / }
+}
+component Hello {
+  state name = ""
+  state answer = ""
+  input name { let a = call get /hello (name)
+    answer = a }
+  text "Answer:", answer
+}
+
+public page /login { title "Log in" form login then / link "Join" to /join }
+public page /join { title "Join" form signup then /login }
+public page /hi { title "Hi" show Hello }
+page / { title "Board" show Board (start: all Note limit 100, who: caller.name) }
+page /note/:id (id: Id<Note>) {
+  let n = find Note(id) else fail 404
+  title n.title }

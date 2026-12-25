@@ -1,14 +1,24 @@
 #![forbid(unsafe_code)]
 mod ast;
 mod check;
+mod css;
 mod parse;
+mod tools;
+mod ui;
 use ast::*;
-use std::{fs, path::Path, process::{exit, Command}};
+use std::{fs, path::{Path, PathBuf}, process::exit};
 
-const RT: &str = include_str!("../runtime/src/rt.rs");
-const CSS: &str = include_str!("../runtime/src/style.css");
-const TOML: &str = include_str!("../runtime/Cargo.toml.in");
-const LOCK: &str = include_str!("../runtime/Cargo.lock.in");
+const HELP: &str = "Kaval, the secure language for web apps
+
+  kaval new NAME              start a new app
+  kaval run [app.kv]          run it here, and update it as you edit
+  kaval check [app.kv]        find problems (--json for tools)
+  kaval audit [app.kv]        list who can do what
+  kaval build [app.kv]        make one file you can put on a server
+  kaval user EMAIL FIELD VALUE   change an account while developing, like: kaval user me@x.com role admin
+  kaval version";
+
+pub fn stop(m: &str) -> ! { eprintln!("{m}"); exit(1) }
 
 fn report(file: &str, src: &str, d: &[Diag], json: bool) {
     if json {
@@ -27,6 +37,17 @@ fn report(file: &str, src: &str, d: &[Diag], json: bool) {
     eprintln!("{} problem(s). Nothing was built.", d.len());
 }
 
+/// Everything that is known about a program once it passes. `None` means the problems were already shown.
+pub struct Good { pub name: String, pub out: check::Out }
+pub fn load(file: &str, json: bool) -> Result<(check::C, check::Out), ()> {
+    let src = fs::read_to_string(file).unwrap_or_else(|e| stop(&format!("can't read {file}: {e}")));
+    let prog = parse::parse(&src).map_err(|d| report(file, &src, &[d], json))?;
+    let mut c = check::C::new(prog);
+    match c.run_all() { Some(o) => Ok((c, o)), None => { c.diags.sort_by_key(|d| d.pos); report(file, &src, &c.diags, json); Err(()) } }
+}
+pub fn good(file: &str) -> Result<Good, ()> { load(file, false).map(|(c, out)| Good { name: file_name(c.program().name.as_deref().unwrap_or("app")), out }) }
+fn file_name(s: &str) -> String { let n: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect(); let n = n.trim_matches('-').to_string(); if n.is_empty() { "app".into() } else { n } }
+
 fn audit(c: &check::C) {
     let p = c.program();
     println!("The compiler checks that rules exist and are enforced.\nIt can't know if they say what you meant. Read these lines:\n");
@@ -44,31 +65,28 @@ fn audit(c: &check::C) {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let json = a.iter().any(|x| x == "--json");
-    let pos: Vec<&String> = a.iter().filter(|x| !x.starts_with("--")).collect();
-    if pos.len() < 2 || !["check", "audit", "rust", "build"].contains(&pos[0].as_str()) {
-        eprintln!("kaval check app.kv [--json]     find problems\nkaval audit app.kv              list who can do what\nkaval rust  app.kv out_folder   write the Rust project\nkaval build app.kv out_folder   write it and compile it");
-        exit(2);
-    }
-    let (cmd, file) = (pos[0].as_str(), pos[1].as_str());
-    let src = fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("can't read {file}: {e}"); exit(2) });
-    let prog = parse::parse(&src).unwrap_or_else(|d| { report(file, &src, &[d], json); exit(1) });
-    let mut c = check::C::new(prog);
-    let Some(out) = c.run_all() else { c.diags.sort_by_key(|d| d.pos); report(file, &src, &c.diags, json); exit(1) };
-    match cmd {
-        "check" => if json { println!("[]") } else { println!("ok: no problems found in {file}") },
-        "audit" => audit(&c),
-        _ => {
-            let Some(dir) = pos.get(2) else { eprintln!("say which folder to write to"); exit(2) };
-            let dir = Path::new(dir.as_str());
-            let w = |p: &str, s: &str| fs::write(dir.join(p), s).unwrap_or_else(|e| { eprintln!("can't write {p}: {e}"); exit(2) });
-            fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| { eprintln!("can't create folder: {e}"); exit(2) });
-            w("Cargo.toml", TOML); w("Cargo.lock", LOCK); w("schema.sql", &out.schema); w("src/rt.rs", RT); w("src/style.css", CSS); w("src/main.rs", &out.main);
-            if cmd == "build" {
-                let ok = Command::new("cargo").args(["build", "--release", "--locked"]).current_dir(dir).status().map(|s| s.success()).unwrap_or(false);
-                if !ok { eprintln!("the Rust build failed"); exit(1); }
-                println!("built {}", dir.join("target/release/kaval-app").display());
-            }
+    let flag = |n: &str| a.iter().any(|x| x == n);
+    let value = |n: &str| a.iter().position(|x| x == n).map(|i| a.get(i + 1).cloned().unwrap_or_else(|| stop(&format!("{n} needs a value"))));
+    let mut skip = false;
+    let pos: Vec<&String> = a.iter().filter(|x| { if skip { skip = false; return false; } if ["--port", "--keep", "-o"].contains(&x.as_str()) { skip = true; return false; } !x.starts_with("--") }).collect();
+    let file = || -> String { pos.get(1).map(|s| s.to_string()).unwrap_or_else(|| if Path::new("app.kv").exists() { "app.kv".into() } else { stop("there is no app.kv in this folder. Say which file, or start one with `kaval new NAME`") }) };
+    match pos.first().map(|s| s.as_str()) {
+        Some("new") => tools::new(pos.get(1).unwrap_or_else(|| stop("give it a name, like `kaval new notes`"))),
+        Some("check") => match load(&file(), flag("--json")) { Ok(_) => if flag("--json") { println!("[]") } else { println!("ok: no problems found in {}", file()) }, Err(()) => exit(1) },
+        Some("audit") => match load(&file(), false) { Ok((c, _)) => audit(&c), Err(()) => exit(1) },
+        Some("run") => tools::run(Path::new(&file()), value("--port").map_or(8080, |p| p.parse().unwrap_or_else(|_| stop("--port must be a number")))),
+        Some("build") => {
+            let f = file();
+            let Ok(g) = good(&f) else { exit(1) };
+            let to = value("-o").map_or_else(|| PathBuf::from(&g.name), PathBuf::from);
+            if to.is_dir() { stop(&format!("{} is a folder. Pick another name with -o", to.display())); }
+            tools::compile(&g, &to, !flag("--quick"), true, value("--keep").map(PathBuf::from).as_deref()).unwrap_or_else(|e| stop(&e));
+            println!("built {}", to.display());
         }
+        Some("user") => tools::user(&a[1..]),
+        Some("version") => println!("kaval {}", env!("CARGO_PKG_VERSION")),
+        _ if flag("--version") => println!("kaval {}", env!("CARGO_PKG_VERSION")),
+        Some("help") | None => println!("{HELP}"),
+        Some(x) => { eprintln!("there is no command `{x}`\n\n{HELP}"); exit(2) }
     }
 }

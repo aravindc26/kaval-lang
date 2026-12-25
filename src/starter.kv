@@ -1,0 +1,73 @@
+// A small notes app. Everyone has their own notes, and nobody can see anyone else's.
+// Change it while `kaval run` is running, and the app updates itself.
+
+app "{NAME}"
+rate 600 per minute        // requests one person may make
+timeout 10 seconds
+
+auth User {
+  signup(name)
+  session 7 days
+  login_attempts 5 per 15 minutes
+  password_min 12
+}
+
+table User {
+  email: Email unique
+  password: Password
+  name: Text(1..80)
+
+  allow read if id is caller
+}
+
+table Note {
+  owner: User = caller
+  title: Text(1..120)
+  body: Text(0..5000)
+
+  // Without these lines, nobody could touch notes at all.
+  allow read if owner is caller
+  allow create if owner is caller
+  allow delete if owner is caller
+}
+
+post /notes (title: Text(1..120), body: Text(0..5000)) -> Note {
+  return insert Note { title, body }
+}
+
+delete /notes/:id (id: Id<Note>) {
+  let note = find Note(id) else fail 404
+  delete note
+}
+
+menu {
+  link "Notes" to /
+  link "Account" to /_account
+  form logout
+}
+
+public page /login {
+  title "Log in"
+  form login then /
+  link "Make an account" to /join
+}
+
+public page /join {
+  title "Make an account"
+  form signup then /login
+}
+
+page / {
+  title "Notes for", caller.name
+
+  for note in all Note limit 50 {
+    card {
+      heading note.title
+      text note.body
+      form delete /notes/:id { id: note.id }
+    }
+  } empty { text "No notes yet." }
+
+  heading "New note"
+  form post /notes button "Add note"
+}

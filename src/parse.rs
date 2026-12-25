@@ -1,7 +1,7 @@
 use crate::ast::*;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum T { Id(String), Int(i64), Str(String), Path(String), Sym(&'static str), Eof }
+pub enum T { Id(String), Int(i64), Str(String), Path(String), Css(String), Sym(&'static str), Eof }
 
 const SYMS: &[&str] = &["->", "==", "!=", "<=", ">=", "..", "(", ")", "{", "}", "[", "]", "<", ">", ",", ":", "=", "+", "-", "*", "/", "%", "?", "."];
 const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
@@ -17,6 +17,7 @@ pub fn lex(src: &str) -> Result<Vec<(T, Pos)>, Diag> {
     let c: Vec<char> = src.chars().collect();
     let (mut i, mut line, mut col) = (0, 1, 1);
     let mut out: Vec<(T, Pos)> = vec![];
+    let mut deep = 0i32;
     while i < c.len() {
         let pos = Pos { line, col };
         let ch = c[i];
@@ -34,6 +35,19 @@ pub fn lex(src: &str) -> Result<Vec<(T, Pos)>, Diag> {
                 }
             }
         }
+        // `style Name {` at the top level holds CSS, which has its own rules: take it whole.
+        if ch == '{' && deep == 0 && out.len() >= 2 && matches!(&out[out.len() - 2].0, T::Id(w) if w == "style" || w == "animation") {
+            let (s, mut d) = (i + 1, 0);
+            loop {
+                match c.get(i) { None => return Err(err(pos, "this { is never closed", "")), Some('{') => d += 1, Some('}') => { d -= 1; } Some('\n') => { line += 1; col = 0; } _ => {} }
+                i += 1; col += 1;
+                if d == 0 { break; }
+            }
+            out.push((T::Css(c[s..i - 1].iter().collect()), pos));
+            continue;
+        }
+        if ch == '{' { deep += 1; }
+        if ch == '}' { deep -= 1; }
         if ch == '#' || (ch == '/' && c.get(i + 1) == Some(&'/')) {
             while i < c.len() && c[i] != '\n' { i += 1; }
             continue;
@@ -84,11 +98,11 @@ pub fn lex(src: &str) -> Result<Vec<(T, Pos)>, Diag> {
     Ok(out)
 }
 
-pub struct P { t: Vec<(T, Pos)>, i: usize, depth: usize, page: bool, lines: Vec<String> }
+pub struct P { t: Vec<(T, Pos)>, i: usize, depth: usize, page: bool, comp: bool, act: bool, lines: Vec<String> }
 type R<X> = Result<X, Diag>;
 
 fn show(t: &T) -> String {
-    match t { T::Id(s) => format!("`{s}`"), T::Int(n) => format!("`{n}`"), T::Str(_) => "text".into(),
+    match t { T::Id(s) => format!("`{s}`"), T::Int(n) => format!("`{n}`"), T::Str(_) => "text".into(), T::Css(_) => "a style".into(),
         T::Path(p) => format!("`{p}`"), T::Sym(s) => format!("`{s}`"), T::Eof => "end of file".into() }
 }
 
@@ -96,7 +110,7 @@ const RESERVED: &[&str] = &["caller", "find", "all", "count", "sum", "insert", "
     "return", "fail", "require", "log", "and", "or", "not", "true", "false", "none", "ok", "limit", "order", "is", "for", "in", "to", "then", "page"];
 
 pub fn parse(src: &str) -> R<Program> {
-    let mut p = P { t: lex(src)?, i: 0, depth: 0, page: false, lines: src.lines().map(|s| s.to_string()).collect() };
+    let mut p = P { t: lex(src)?, i: 0, depth: 0, page: false, comp: false, act: false, lines: src.lines().map(|s| s.to_string()).collect() };
     p.program()
 }
 
@@ -215,10 +229,26 @@ impl P {
                         g.accent = Some(c);
                     }
                     "alerts_to" => { self.next(); let t = self.text()?; if !is_email(&t) { return Err(err(pos, "alerts_to must be an email address", "")); } g.alerts = Some(t); }
+                    "style" | "animation" => {
+                        self.next();
+                        let name = self.type_name()?;
+                        match self.next() { T::Css(raw) => g.styles.push(Style { name, motion: s == "animation", raw, pos }), _ => return Err(err(pos, "expected { after the name", "like `style Big { font-size: 24px }`")) }
+                    }
+                    "component" => {
+                        self.next();
+                        let name = self.type_name()?;
+                        let params = if self.eat("(") { self.params(")")? } else { vec![] };
+                        let mut sends = vec![];
+                        while self.eat_kw("sends") { loop { let n = self.var_name()?; let t = if self.eat("(") { let t = self.ty()?; self.want(")")?; Some(t) } else { None }; sends.push((n, t)); if !self.eat(",") { break; } } }
+                        self.comp = true;
+                        let body = self.block();
+                        self.comp = false;
+                        g.components.push(Component { name, params, sends, body: body?, pos });
+                    }
                     "menu" => { self.next(); self.page = true; g.menu = self.block()?; self.page = false; }
                     "public" => { self.next(); let r = self.route(true)?; g.routes.push(r); }
                     m if METHODS.contains(&m) || m == "page" => { let r = self.route(false)?; g.routes.push(r); }
-                    _ => return Err(err(pos, format!("unexpected `{s}`"), "expected app, rate, timeout, auth, enum, shape, table, fn, menu, a page like `page /things`, or an endpoint like `get /things`")),
+                    _ => return Err(err(pos, format!("unexpected `{s}`"), "expected app, rate, timeout, auth, enum, shape, table, fn, menu, style, component, a page like `page /things`, or an endpoint like `get /things`")),
                 },
                 t => return Err(err(pos, format!("unexpected {}", show(&t)), "")),
             }
@@ -398,7 +428,7 @@ impl P {
         let pos = self.pos();
         let w = match self.peek() { T::Id(s) => s.clone(), t => return Err(err(pos, format!("expected a statement, found {}", show(t)), "")) };
         let k = match w.as_str() {
-            "let" => { self.next(); let n = self.var_name()?; self.want("=")?; S::Let(n, self.expr()?) }
+            "let" => { self.next(); let n = self.var_name()?; self.want("=")?; if self.act && self.kw("call") { let e = self.atom()?; S::Call(Some(n), e, self.otherwise()?) } else { S::Let(n, self.expr()?) } }
             "if" => {
                 self.next();
                 let c = self.expr()?;
@@ -419,26 +449,74 @@ impl P {
                 S::Log(m, v)
             }
             "insert" | "update" => S::Do(self.expr()?),
-            "title" | "heading" | "text" if self.page => { self.next(); let v = self.list()?; match w.as_str() { "title" => S::Title(v), "heading" => S::Heading(v), _ => S::Text(v) } }
-            "card" if self.page => { self.next(); S::Box("card", self.block()?) }
-            "row" if self.page => { self.next(); S::Box("row", self.block()?) }
-            "for" if self.page => {
+            "title" | "heading" | "text" if self.see() => { self.next(); let v = self.list()?; let k = match w.as_str() { "title" => S::Title(v), "heading" => S::Heading(v), _ => S::Text(v) }; self.styled(pos, k)? }
+            "card" | "row" | "box" if self.see() => {
+                self.next();
+                let st = self.styles()?;
+                let k = S::Box(match w.as_str() { "card" => "card", "row" => "row", _ => "" }, self.block()?);
+                if st.is_empty() { k } else { S::Styled(st, Box::new(Stmt { k, pos })) }
+            }
+            "show" if self.see() => {
+                self.next();
+                let n = self.type_name()?;
+                let a = if self.eat("(") { self.args()? } else { vec![] };
+                let mut on = vec![];
+                while self.kw("on") && matches!(self.peek2(), T::Id(x) if x != "start") && self.comp {
+                    self.next();
+                    let ev = self.ident()?;
+                    let v = if matches!(self.peek(), T::Id(_)) { Some(self.var_name()?) } else { None };
+                    on.push((ev, v, self.actions()?));
+                }
+                S::Show(n, a, on, pos)
+            }
+            "state" if self.comp && !self.act => { self.next(); let n = self.var_name()?; let t = if self.eat(":") { Some(self.ty()?) } else { None }; self.want("=")?; S::State(n, t, self.expr()?) }
+            "on" if self.comp && !self.act => { self.next(); self.want_kw("start")?; S::OnStart(self.actions()?) }
+            "every" if self.comp && !self.act => { self.next(); let n = self.int()?; let t = self.secs(n)?; S::Every(t, self.actions()?) }
+            "button" if self.comp && !self.act => {
+                self.next();
+                let v = self.list()?;
+                let st = self.styles()?;
+                let k = S::Button(v, self.actions()?);
+                if st.is_empty() { k } else { S::Styled(st, Box::new(Stmt { k, pos })) }
+            }
+            "input" if self.comp && !self.act => {
+                self.next();
+                let p = self.pos();
+                let mut it = Item { name: self.ident()?, fixed: None, label: None, start: None, pick: None, pos: p };
+                if self.eat_kw("as") { it.label = Some(self.text()?); }
+                if self.eat_kw("pick") { self.want_kw("from")?; let e = self.bin(0)?; self.want_kw("by")?; it.pick = Some((e, self.ident()?)); }
+                let st = self.styles()?;
+                let k = S::Input(it, if self.is("{") { self.actions()? } else { vec![] });
+                if st.is_empty() { k } else { S::Styled(st, Box::new(Stmt { k, pos })) }
+            }
+            "call" if self.act => { let e = self.atom()?; S::Call(None, e, self.otherwise()?) }
+            "go" if self.act => {
+                self.next();
+                self.want_kw("to")?;
+                let p = match self.next() { T::Path(p) => p, _ => return Err(Diag { code: "K701", owasp: "A05 Injection", pos, msg: "`go to` needs one of your own pages".into(), help: "like `go to /notes/:id (id: note.id)`".into() }) };
+                S::Go(p, if self.eat("(") { self.args()? } else { vec![] })
+            }
+            "send" if self.act => { self.next(); let n = self.ident()?; let v = if self.eat("(") { let e = self.expr()?; self.want(")")?; Some(e) } else { None }; S::Send(n, v) }
+            _ if self.act && matches!(self.peek2(), T::Sym("=")) => { self.next(); self.next(); S::Set(w, self.expr()?) }
+            "for" if self.see() => {
                 self.next();
                 let n = self.var_name()?;
                 self.want_kw("in")?;
                 let e = self.expr()?;
-                let b = self.block()?;
+                let only = if self.eat_kw("where") { Some(self.expr()?) } else { None };
+                let mut b = self.block()?;
+                if let Some(c) = only { b = vec![Stmt { k: S::If(c, b, vec![]), pos }]; }
                 let none = if self.eat_kw("empty") { self.block()? } else { vec![] };
                 S::For(n, e, b, none)
             }
-            "link" if self.page => {
+            "link" if self.see() => {
                 self.next();
                 let v = self.list()?;
                 self.want_kw("to")?;
                 let p = self.pos();
                 match self.next() {
-                    T::Path(path) => { let args = if self.eat("(") { self.args()? } else { vec![] }; S::Link(v, Goto::Page(path, args)) }
-                    T::Str(s) if s.starts_with("https://") || s.starts_with("mailto:") => S::Link(v, Goto::Web(s)),
+                    T::Path(path) => { let args = if self.eat("(") { self.args()? } else { vec![] }; let k = S::Link(v, Goto::Page(path, args)); self.styled(pos, k)? }
+                    T::Str(s) if s.starts_with("https://") || s.starts_with("mailto:") => { let k = S::Link(v, Goto::Web(s)); self.styled(pos, k)? }
                     _ => return Err(Diag { code: "K701", owasp: "A05 Injection", pos: p, msg: "a link must go to a page, or to a fixed https:// or mailto: address".into(),
                         help: "addresses that come from data could run scripts or send people to a fake site".into() }),
                 }
@@ -547,9 +625,18 @@ impl P {
         Ok(v)
     }
     fn list(&mut self) -> R<Vec<Expr>> { let mut v = vec![self.expr()?]; while self.eat(",") { v.push(self.expr()?); } Ok(v) }
+    fn see(&self) -> bool { self.page || self.comp && !self.act }
+    fn actions(&mut self) -> R<Vec<Stmt>> { let old = std::mem::replace(&mut self.act, true); let b = self.block(); self.act = old; b }
+    fn otherwise(&mut self) -> R<Option<Vec<Stmt>>> { Ok(if self.eat_kw("else") { Some(self.block()?) } else { None }) }
+    fn styles(&mut self) -> R<Vec<(String, Option<Expr>)>> {
+        let mut v = vec![];
+        if self.eat_kw("style") { loop { let n = self.type_name()?; let c = if self.eat_kw("if") { Some(self.expr()?) } else { None }; v.push((n, c)); if !self.eat(",") { break; } } }
+        Ok(v)
+    }
+    fn styled(&mut self, pos: Pos, k: S) -> R<S> { let v = self.styles()?; Ok(if v.is_empty() { k } else { S::Styled(v, Box::new(Stmt { k, pos })) }) }
     fn args(&mut self) -> R<Fields> {
         let mut v = vec![];
-        while !self.is(")") { let p = self.pos(); let n = self.ident()?; self.want(":")?; v.push((n, self.expr()?, p)); if !self.eat(",") { break; } }
+        while !self.is(")") { let p = self.pos(); let n = self.ident()?; let e = if self.eat(":") { self.expr()? } else { Expr { k: E::Var(n.clone()), pos: p } }; v.push((n, e, p)); let comma = self.eat(","); if !comma && self.pos().line == self.t[self.i - 1].1.line { break; } }
         self.want(")")?;
         Ok(v)
     }
@@ -561,6 +648,11 @@ impl P {
             T::Int(n) => E::Int(n), T::Str(s) => E::Str(s),
             T::Sym("(") => { let e = self.expr()?; self.want(")")?; return Ok(e); }
             T::Sym(".") => E::Dot(self.ident()?),
+            T::Sym("[") => { let mut v = vec![]; while !self.is("]") { v.push(self.expr()?); if !self.eat(",") { break; } } self.want("]")?; E::List(v) }
+            T::Id(s) if s == "call" => {
+                let m = self.ident()?;
+                match self.next() { T::Path(p) if METHODS.contains(&m.as_str()) => E::Ask(m, p, if self.eat("(") { self.args()? } else { vec![] }), _ => return Err(err(pos, "expected an endpoint after `call`", "like `call post /notes (title)`")) }
+            }
             T::Id(s) => match s.as_str() {
                 "true" => E::Bool(true), "false" => E::Bool(false), "none" => E::None, "ok" => E::OkVal, "caller" => E::Caller,
                 "exists" => { let t = self.type_name()?; self.want_kw("where")?; E::Exists(t, Box::new(self.bin(3)?.into_and(self)?)) }

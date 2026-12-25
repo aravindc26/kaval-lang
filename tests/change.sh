@@ -1,11 +1,11 @@
 #!/bin/bash
 # Changing a program that already has data. Usage: change.sh path/to/kaval postgres://.../empty_database
-K=$1; export DATABASE_URL=$2; D=$(mktemp -d); export BIND=127.0.0.1:8098
+K=$1; export DATABASE_URL=$2 KAVAL_KEY=$(python3 -c "import secrets; print(secrets.token_hex(32))"); D=$(mktemp -d); export BIND=127.0.0.1:8098
 H='app "c" rate 9 per minute timeout 9 seconds auth User { session 1 hour login_attempts 5 per 1 hour password_min 12 } table User { email: Email unique password: Password allow read if id is caller }'
 bad=0
 try() { # name, expected ok|no, text to expect, table fields
-  echo "$H table Item { $4 allow read for everyone }" > $D/a.kv; $K rust $D/a.kv $D/app >/dev/null && (cd $D/app && cargo build --release --locked --quiet) || { echo "BROKEN build $1"; bad=1; return; }
-  B=${CARGO_TARGET_DIR:-$D/app/target}/release/kaval-app; o=$($B setup 2>&1); r=$?; if [ $2 = ok ]; then [ $r = 0 ]; else [ $r != 0 ] && [[ "$o" == *"$3"* ]]; fi && echo "  held  $1" || { echo "BROKEN  $1: $o"; bad=1; }; }
+  echo "$H table Item { $4 allow read for everyone }" > $D/a.kv; $K build $D/a.kv --quick -o $D/app >/dev/null || { echo "BROKEN build $1"; bad=1; return; }
+  B=$D/app; o=$($B setup 2>&1); r=$?; if [ $2 = ok ]; then [ $r = 0 ]; else [ $r != 0 ] && [[ "$o" == *"$3"* ]]; fi && echo "  held  $1" || { echo "BROKEN  $1: $o"; bad=1; }; }
 row() { psql "$DATABASE_URL" -qAt -c "$1"; }
 try "first setup" ok "" 'name: Text(1..20) n: Int(0..100)'
 row "insert into \"kv_Item\"(id,name,n) values (gen_random_uuid(),'apple',50)"

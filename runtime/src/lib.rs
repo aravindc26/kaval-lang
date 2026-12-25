@@ -1,4 +1,7 @@
-//! Fixed runtime copied into every app. Small on purpose: this is the part to audit.
+#![forbid(unsafe_code)]
+#![allow(clippy::all)]
+//! Fixed runtime linked into every app. Small on purpose: this is the part to audit.
+mod engine;
 use argon2::{password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
 use axum::{body::Body, extract::{ConnectInfo, Request, State}, http::{header, HeaderMap, HeaderValue, Method, StatusCode}, response::Response, routing, Router};
 use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, XChaCha20Poly1305, XNonce};
@@ -21,9 +24,11 @@ type Args<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 pub struct Conf {
     pub app: &'static str, pub user_table: &'static str, pub rate: (i64, i64), pub timeout: i64, pub session: i64,
-    pub attempts: (i64, i64), pub pw_min: i64, pub needs_key: bool, pub email_from: Option<&'static str>, pub link_secs: i64, pub two_step: bool, pub alerts: Option<&'static str>, pub login_page: &'static str, pub accent: &'static str, pub schema: &'static str,
+    pub attempts: (i64, i64), pub pw_min: i64, pub needs_key: bool, pub email_from: Option<&'static str>, pub link_secs: i64, pub two_step: bool, pub alerts: Option<&'static str>, pub login_page: &'static str, pub accent: &'static str, pub css: &'static str, pub js: &'static str, pub schema: &'static str,
+    /// Yes/no and choice fields on accounts, for the `user` command.
+    pub user_fields: &'static [(&'static str, &'static str)],
 }
-pub struct Spec { pub name: &'static str, pub public: bool, pub write: bool, pub names: &'static [&'static str], pub url: &'static [(&'static str, &'static str)], pub hide: &'static [&'static str], pub max: i64, pub at: &'static str, pub at_most: Option<(i64, i64)> }
+pub struct Spec { pub name: &'static str, pub public: bool, pub write: bool, pub names: &'static [&'static str], pub url: &'static [(&'static str, &'static str)], pub hide: &'static [&'static str], pub max: i64, pub at: &'static str, pub at_most: Option<(i64, i64)>, pub live: bool }
 
 // ---------- errors: the client sees a fixed message, the log gets the cause ----------
 pub struct Fail { status: u16, msg: String, cause: Option<String>, retry: bool }
@@ -196,6 +201,7 @@ impl App {
     }
     /// Sent in the background, so how long it takes never shows whether an address exists.
     fn send(&self, m: Mail) {
+        if self.post.is_none() && self.conf.email_from.is_some() { eprintln!("\n--- email to {} ---\n{}\n\n{}\n---\n", m.to, m.about, m.text); return; }
         let (Some(post), Some(from)) = (self.post.clone(), self.conf.email_from) else { return };
         let app = self.conf.app;
         tokio::spawn(async move {
@@ -339,7 +345,7 @@ pub fn route<P: Send + Sync + 'static>(r: Router<Shared>, method: &str, path: &s
 }
 
 // ---------- built-in accounts ----------
-const fn act(at: &'static str, public: bool, names: &'static [&'static str]) -> Spec { Spec { name: at, public, write: true, names, url: &[], hide: &["password", "current", "code", "token"], max: 12288, at, at_most: None } }
+const fn act(at: &'static str, public: bool, names: &'static [&'static str]) -> Spec { Spec { name: at, public, write: true, names, url: &[], hide: &["password", "current", "code", "token"], max: 12288, at, at_most: None, live: false } }
 static ACTS: [Spec; 10] = [act("login", true, &["email", "password", "code"]), act("logout", false, &[]), act("password", false, &["current", "password"]),
     act("confirm", true, &["token", "password"]), act("forgot", true, &["email"]), act("reset", true, &["token", "password"]),
     act("two-step-start", false, &[]), act("two-step-on", false, &["code"]), act("two-step-off", false, &["password", "code"]), act("logout-everywhere", false, &[])];
@@ -573,19 +579,24 @@ impl Url {
     pub fn done(self) -> String { if self.q.is_empty() { self.p } else { format!("{}?{}", self.p, self.q.join("&")) } }
 }
 /// Tags and attributes are fixed text in this file. Everything else goes through `esc`.
-pub struct Html { title: String, menu: String, b: String, app: &'static str, bar: bool, n: usize, csrf: String, note: Option<Note>, mine: bool }
+pub struct Html { title: String, menu: String, b: String, app: &'static str, bar: bool, n: usize, csrf: String, note: Option<Note>, mine: bool, live: bool, class: String }
 impl Html {
-    pub fn new(cx: &Cx<'_>, bar: bool) -> Html { Html { title: String::new(), menu: String::new(), b: String::new(), app: cx.app.conf.app, bar, n: 0, csrf: cx.csrf.clone(), note: cx.note.clone(), mine: false } }
-    fn plain(app: &App, v: View) -> Html { Html { title: String::new(), menu: String::new(), b: String::new(), app: app.conf.app, bar: false, n: 0, csrf: v.csrf, note: v.note, mine: false } }
+    pub fn new(cx: &Cx<'_>, bar: bool) -> Html { Html { title: String::new(), menu: String::new(), b: String::new(), app: cx.app.conf.app, bar, n: 0, csrf: cx.csrf.clone(), note: cx.note.clone(), mine: false, live: false, class: String::new() } }
+    fn plain(app: &App, v: View) -> Html { Html { title: String::new(), menu: String::new(), b: String::new(), app: app.conf.app, bar: false, n: 0, csrf: v.csrf, note: v.note, mine: false, live: false, class: String::new() } }
     pub fn main(&mut self) { self.menu = std::mem::take(&mut self.b); }
-    fn el(&mut self, tag: &'static str, s: &str) { self.b += &format!("<{tag}>{}</{tag}>\n", esc(s)); }
+    /// Class names come from the program text, never from data.
+    pub fn look(&mut self, l: &[(&'static str, bool)]) { self.class = l.iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>().join(" "); }
+    fn cls(&mut self, first: &str) -> String { let c = std::mem::take(&mut self.class); let c = [first, &c].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" "); if c.is_empty() { c } else { format!(" class=\"{}\"", esc(&c)) } }
+    /// A place for a component. Its data is plain JSON inside an escaped attribute.
+    pub fn island(&mut self, name: &'static str, v: &Value) { self.live = true; self.b += &format!("<div data-kaval=\"{name}\" data-with=\"{}\"><noscript><p>This part needs JavaScript.</p></noscript></div>\n", esc(&v.to_string())); }
+    fn el(&mut self, tag: &'static str, s: &str) { let c = self.cls(""); self.b += &format!("<{tag}{c}>{}</{tag}>\n", esc(s)); }
     pub fn title(&mut self, s: &str) { self.el("h1", s); if self.title.is_empty() { self.title = s.into(); if let Some(n) = &self.note { self.b += &format!("<p class=\"note {}\" role=\"{}\">{}</p>\n", if n.good { "good" } else { "bad" }, if n.good { "status" } else { "alert" }, esc(&nice(&n.msg.replace('`', "")))); } } }
     pub fn heading(&mut self, s: &str) { self.el("h2", s) }
     pub fn text(&mut self, s: &str) { self.el("p", s) }
-    pub fn open(&mut self, class: &'static str) { self.b += &format!("<div class=\"{class}\">\n"); }
+    pub fn open(&mut self, class: &'static str) { let c = self.cls(class); self.b += &format!("<div{c}>\n"); }
     pub fn close(&mut self) { self.b += "</div>\n"; }
-    pub fn link(&mut self, s: &str, to: &str) { self.b += &format!("<a href=\"{}\">{}</a>\n", esc(to), esc(s)); }
-    pub fn web_link(&mut self, s: &str, to: &'static str) { self.b += &format!("<a href=\"{}\" rel=\"noopener noreferrer\">{}</a>\n", esc(to), esc(s)); }
+    pub fn link(&mut self, s: &str, to: &str) { let c = self.cls(""); self.b += &format!("<a{c} href=\"{}\">{}</a>\n", esc(to), esc(s)); }
+    pub fn web_link(&mut self, s: &str, to: &'static str) { let c = self.cls(""); self.b += &format!("<a{c} href=\"{}\" rel=\"noopener noreferrer\">{}</a>\n", esc(to), esc(s)); }
     pub fn form(&mut self, _: &Cx<'_>, to: &'static str, back: &str) { self.start(to, back) }
     fn start(&mut self, to: &str, back: &str) {
         self.mine = self.note.as_ref().map_or(false, |n| n.form == to);
@@ -633,10 +644,21 @@ impl Html {
         self.b += &format!("<svg class=\"qr\" role=\"img\" aria-label=\"Code to scan\" viewBox=\"0 0 {0} {0}\"><rect width=\"{0}\" height=\"{0}\" fill=\"#fff\"/><path d=\"{d}\" fill=\"#000\"/></svg>\n", w + 8);
     }
     pub fn end_form(&mut self, l: &str, small: bool) { self.b += &format!("<button{}>{}</button>\n</form>\n", if small { " class=\"quiet\"" } else { "" }, esc(l)); }
-    pub fn done(self) -> Value { Value::String(shell(self.app, &self.title, if self.bar { &self.menu } else { "" }, &self.b)) }
+    pub fn done(self) -> Value { Value::String(shell(self.app, &self.title, if self.bar { &self.menu } else { "" }, &self.b, self.live.then_some(self.csrf.as_str()))) }
 }
-fn shell(app: &str, title: &str, menu: &str, body: &str) -> String {
-    format!("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{0} - {1}</title>\n<link rel=\"stylesheet\" href=\"/_style.css\">\n</head>\n<body>\n<header><a class=\"brand\" href=\"/\">{1}</a><nav>{menu}</nav></header>\n<main>\n{body}</main>\n</body>\n</html>\n", esc(title), esc(app))
+static FILES: std::sync::OnceLock<(String, String, String, String)> = std::sync::OnceLock::new();
+fn files(c: &Conf) -> &'static (String, String, String, String) {
+    FILES.get_or_init(|| {
+        let css = format!(":root {{ --accent: {}; }}\n{}\n{}", c.accent, include_str!("style.css"), c.css);
+        let js = format!("{}\n{}", include_str!("app.js"), c.js);
+        let id = |s: &str| sha(s.as_bytes()).iter().take(8).map(|x| format!("{x:02x}")).collect::<String>();
+        (id(&css), css, id(&js), js)
+    })
+}
+fn shell(app: &str, title: &str, menu: &str, body: &str, live: Option<&str>) -> String {
+    let f = FILES.get();
+    let script = live.map_or(String::new(), |c| format!("<meta name=\"kaval\" content=\"{}\">\n<script src=\"/_app.js?{}\" defer></script>\n", esc(c), f.map_or("", |f| f.2.as_str())));
+    format!("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{0} - {1}</title>\n<link rel=\"stylesheet\" href=\"/_style.css?{2}\">\n{3}</head>\n<body>\n<header><a class=\"brand\" href=\"/\">{1}</a><nav>{menu}</nav></header>\n<main>\n{body}</main>\n</body>\n</html>\n", esc(title), esc(app), f.map_or("", |f| f.0.as_str()), script)
 }
 fn html(st: u16, s: String, rid: Uuid) -> Response {
     let mut r = reply(st, &Value::Null, rid);
@@ -667,7 +689,10 @@ fn heard(h: &HeaderMap) -> Option<Note> {
     Some(Note { good: v["good"].as_bool()?, msg: v["msg"].as_str()?.into(), form: v["form"].as_str()?.into(), v: v["v"].as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect() })
 }
 /// A message is shown once.
-fn page(st: u16, s: String, rid: Uuid, had: bool) -> Response { let mut r = html(st, s, rid); if had { if let Ok(v) = HeaderValue::from_str(&format!("{NOTE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax")) { r.headers_mut().append(header::SET_COOKIE, v); } } r }
+fn page(st: u16, s: String, rid: Uuid, had: bool, live: bool) -> Response { let mut r = html(st, s, rid);
+    // Only pages with components get a script, and only our own. Text can't become a script even if our own code tried.
+    if live { r.headers_mut().insert("content-security-policy", HeaderValue::from_static("default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")); }
+    if had { if let Ok(v) = HeaderValue::from_str(&format!("{NOTE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax")) { r.headers_mut().append(header::SET_COOKIE, v); } } r }
 const COOKIE: &str = "__Host-login";
 fn cookie(h: &HeaderMap) -> Option<String> { read_cookie(h, COOKIE).filter(|t| t.len() == 64) }
 fn check_code(t: &Option<String>) -> String { t.as_ref().map_or(String::new(), |t| sha(format!("form:{t}").as_bytes()).iter().map(|x| format!("{x:02x}")).collect()) }
@@ -678,7 +703,7 @@ fn from_here(h: &HeaderMap) -> bool {
     match (get("origin").and_then(|o| o.split_once("://")), get("host")) { (Some((_, o)), Some(h)) => o.eq_ignore_ascii_case(h), _ => false }
 }
 fn trouble(app: &App, st: u16, msg: &str, rid: Uuid, back: &str) -> Response {
-    html(st, shell(app.conf.app, "Problem", "", &format!("<h1>That didn't work</h1>\n<p>{}</p>\n<p><a href=\"{}\">Go back</a></p>\n<p><small>Reference: {rid}</small></p>\n", esc(msg), esc(back))), rid)
+    html(st, shell(app.conf.app, "Problem", "", &format!("<h1>That didn't work</h1>\n<p>{}</p>\n<p><a href=\"{}\">Go back</a></p>\n<p><small>Reference: {rid}</small></p>\n", esc(msg), esc(back)), None), rid)
 }
 fn note(app: &App, e: &Fail, rid: Uuid, user: Option<Uuid>, name: &str) {
     if !matches!(e.status, 401 | 403 | 429 | 500..) { return; }
@@ -704,7 +729,7 @@ fn page_route<P: Send + Sync + 'static>(r: Router<Shared>, path: &str, spec: Spe
             work(&app, spec, if spec.public { None } else { user }, &p, run, &View { here, csrf: check_code(&t), note: said }).await
         }).await;
         match r {
-            Ok((v, logs)) => { for l in logs { line(l, rid, user, spec.name); } page(200, v.as_str().unwrap_or("").to_string(), rid, had) }
+            Ok((v, logs)) => { for l in logs { line(l, rid, user, spec.name); } page(200, v.as_str().unwrap_or("").to_string(), rid, had, spec.live) }
             Err(e) if e.status == 401 => go(app.conf.login_page, vec![], rid),
             Err(e) => { note(&app, &e, rid, user, spec.name); trouble(&app, e.status, &e.msg, rid, "/") }
         }
@@ -762,6 +787,28 @@ pub fn form_route<P: Send + Sync + 'static>(r: Router<Shared>, path: &str, spec:
         }
     })))
 }
+/// A component asks for something. Same endpoint, same rules, but with the login cookie, so it must prove it comes from our own page.
+pub fn call_route<P: Send + Sync + 'static>(r: Router<Shared>, path: &str, spec: Spec, parse: fn(&mut In) -> Result<P, Fail>, run: Run<P>) -> Router<Shared> {
+    let spec: &'static Spec = Box::leak(Box::new(spec));
+    r.route(path, routing::post(move |State(app): State<Shared>, ConnectInfo(peer): Peer, req: Request| safe(async move {
+        let a = app.clone();
+        finish(spec.name, &a, new_id(), async move {
+            let h = req.headers();
+            let t = cookie(h);
+            if !from_here(h) { return (None, Err(fail(403, "This request came from another site"))); }
+            let user = match enter(&app, h, t.as_ref().map(|t| sha(t.as_bytes())), peer.ip(), spec.public, spec.at, spec.at_most).await { Ok(u) => u, Err(e) => return (None, Err(e)) };
+            let sent = h.get("x-kaval-check").map(|v| v.as_bytes().to_vec());
+            if !sent.map_or(false, |s| bool::from(s.ct_eq(check_code(&t).as_bytes()))) { return (user, Err(fail(403, "This page is out of date, please reload it"))); }
+            let r = async {
+                let mut m = input(&app, &Spec { names: spec.names, max: spec.max, ..BODY_OF }, HashMap::new(), req).await?;
+                let p = parse(&mut m)?;
+                work(&app, spec, if spec.public { None } else { user }, &p, run, &View::default()).await
+            }.await;
+            (user, r)
+        }).await
+    })))
+}
+const BODY_OF: Spec = Spec { name: "", public: true, write: true, names: &[], url: &[], hide: &[], max: 0, at: "", at_most: None, live: false };
 type Shown = Pin<Box<dyn Future<Output = Result<Html, Fail>> + Send>>;
 /// The few pages every app needs: forgotten password, email links, and account settings.
 fn own_page(r: Router<Shared>, path: &str, public: bool, f: fn(Shared, Option<Uuid>, HashMap<String, String>, Html) -> Shown) -> Router<Shared> {
@@ -777,7 +824,7 @@ fn own_page(r: Router<Shared>, path: &str, public: bool, f: fn(Shared, Option<Uu
             f(app.clone(), user, q, h).await
         }).await;
         match r {
-            Ok(h) => page(200, h.done().as_str().unwrap_or("").to_string(), rid, had),
+            Ok(h) => page(200, h.done().as_str().unwrap_or("").to_string(), rid, had, false),
             Err(e) if e.status == 401 => go(app.conf.login_page, vec![], rid),
             Err(e) => { note(&app, &e, rid, None, "account page"); trouble(&app, e.status, &e.msg, rid, "/") }
         }
@@ -856,34 +903,62 @@ fn account_pages(mut r: Router<Shared>, conf: &Conf) -> Router<Shared> {
         h.start("logout-everywhere", "/_account"); h.end_form("Log out everywhere", true);
         h.link("Back", "/");
         Ok(h)
-    })).route("/_style.css", routing::get(|State(app): State<Shared>| async move {
-        let mut r = html(200, format!(":root {{ --accent: {}; }}\n{}", app.conf.accent, include_str!("style.css")), new_id());
-        r.headers_mut().insert("content-type", HeaderValue::from_static("text/css; charset=utf-8"));
-        r
     }))
+    .route("/_style.css", routing::get(|State(app): State<Shared>| async move { asset(files(app.conf).1.clone(), "text/css; charset=utf-8") }))
+    .route("/_app.js", routing::get(|State(app): State<Shared>| async move { asset(files(app.conf).3.clone(), "text/javascript; charset=utf-8") }))
+}
+fn asset(s: String, kind: &'static str) -> Response { let mut r = html(200, s, new_id()); r.headers_mut().insert("content-type", HeaderValue::from_static(kind)); r.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=31536000, immutable")); r }
+
+/// All or nothing: if any old row breaks a new rule, nothing changes.
+async fn setup(c: &tokio_postgres::Client, conf: &Conf, want: &[u8]) {
+    let v: String = want.iter().map(|x| format!("{x:02x}")).collect();
+    let all = format!("BEGIN; SET LOCAL statement_timeout = 0; {0} DELETE FROM \"_kv_version\"; INSERT INTO \"_kv_version\" (\"schema\", \"source\") VALUES ('\\x{v}', '{1}'); COMMIT;", conf.schema, conf.schema.replace('\'', "''"));
+    let bare = |s: Option<&str>| s.unwrap_or("a table").trim_start_matches("kv_").to_string();
+    if let Err(e) = c.batch_execute(&all).await {
+        let _ = c.batch_execute("ROLLBACK").await;
+        stop(&match e.as_db_error() {
+            Some(d) if *d.code() == SqlState::NOT_NULL_VIOLATION => format!("nothing was changed. `{}` is a new required field, but {} already has rows. Give it a default, or make it optional with `?`", d.column().unwrap_or("?"), bare(d.table())),
+            Some(d) if *d.code() == SqlState::CHECK_VIOLATION => format!("nothing was changed. Some rows in {} break the new limits ({})", bare(d.table()), d.constraint().unwrap_or("?").trim_start_matches("kv_")),
+            Some(d) if *d.code() == SqlState::UNIQUE_VIOLATION => "nothing was changed. A field became unique, but some rows already share a value".into(),
+            Some(d) => format!("nothing was changed. {}", d.message()), None => format!("nothing was changed. {e}") });
+    }
 }
 
 // ---------- start: refuses to run in an unsafe setup ----------
-pub fn stop(m: &str) -> ! { eprintln!("refusing to start: {m}"); std::process::exit(1) }
+pub fn stop(m: &str) -> ! { eprintln!("stopped: {m}"); engine::close(); std::process::exit(1) }
 pub fn start(conf: &'static Conf, routes: impl FnOnce(Router<Shared>) -> Router<Shared>) {
     std::panic::set_hook(Box::new(|i| eprintln!("{}", json!({"event": "error", "cause": "panic", "place": i.location().map(|l| l.to_string())}))));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap_or_else(|_| stop("can't start threads"));
     rt.block_on(serve(conf, routes(Router::new())));
+    engine::close();
+    std::process::exit(0);
 }
 async fn serve(conf: &'static Conf, r: Router<Shared>) {
     use tokio_postgres::config::{Host, SslMode};
-    let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| stop("DATABASE_URL is not set"));
-    let mut pg: tokio_postgres::Config = url.parse().unwrap_or_else(|_| stop("DATABASE_URL is not valid"));
+    let dev = std::env::var_os("KAVAL_DEV").is_some();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let word = args.first().map_or("", |s| s.as_str());
+    if !matches!(word, "" | "setup" | "backup" | "restore" | "user") || matches!((word, args.len()), ("backup" | "restore", n) if n != 2) || word == "user" && args.len() != 4 {
+        println!("{0}\n\n  (nothing)                    start the app\n  backup FILE                  save all data to one file, also while the app runs\n  restore FILE                 load a backup into a new data folder\n  user EMAIL FIELD VALUE       change a role or yes/no field of an account{1}\n\nSettings: PORT, DATA_DIR, BIND, TRUSTED_PROXY, SITE_URL, SMTP_URL", conf.app, conf.user_fields.iter().map(|f| format!("\n                               {} : {}", f.0, f.1)).collect::<String>());
+        return;
+    }
+    let saved = (word == "restore").then(|| engine::saved(std::path::Path::new(&args[1])));
+    // Its own database, unless told to use one that runs elsewhere.
+    let local = match std::env::var("DATABASE_URL") { Ok(_) => None, Err(_) => {
+        let d = std::env::var_os("DATA_DIR").map_or_else(|| std::path::PathBuf::from(format!("{}-data", conf.app.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect::<String>())), |d| d.into());
+        Some(engine::open(&d, saved.as_ref().map(|s| s.key.clone())))
+    } };
+    let mut pg: tokio_postgres::Config = match &local { Some(l) => { engine::wait(&l.config).await; l.config.clone() } None => std::env::var("DATABASE_URL").unwrap_or_default().parse().unwrap_or_else(|_| stop("DATABASE_URL is not valid")) };
     if conf.needs_key {
-        let k = std::env::var("KAVAL_KEY").unwrap_or_else(|_| stop("this app stores secrets, so KAVAL_KEY must be set to 64 hex letters (make one with: openssl rand -hex 32)"));
+        let k = local.as_ref().map(|l| l.key.clone()).or_else(|| std::env::var("KAVAL_KEY").ok()).unwrap_or_else(|| stop("this app stores secrets, so KAVAL_KEY must be set to 64 hex letters (make one with: openssl rand -hex 32)"));
         let b: Vec<u8> = if k.len() == 64 && k.bytes().all(|c| c.is_ascii_hexdigit()) { (0..32).filter_map(|i| u8::from_str_radix(&k[i * 2..i * 2 + 2], 16).ok()).collect() } else { stop("KAVAL_KEY must be 64 hex letters") };
         if b.iter().collect::<std::collections::HashSet<_>>().len() < 12 { stop("KAVAL_KEY is not random"); }
         let _ = KEY.set(XChaCha20Poly1305::new_from_slice(&b).unwrap_or_else(|_| stop("KAVAL_KEY is not valid")));
     }
-    let local = pg.get_hostaddrs().iter().all(|a| a.is_loopback()) && pg.get_hosts().iter().all(|h| match h { Host::Tcp(h) => h == "localhost" || h == "127.0.0.1" || h == "::1", _ => true });
+    let near_db = pg.get_hostaddrs().iter().all(|a| a.is_loopback()) && pg.get_hosts().iter().all(|h| match h { Host::Tcp(h) => h == "localhost" || h == "127.0.0.1" || h == "::1", _ => true });
     pg.options(&format!("-c statement_timeout={}s", conf.timeout));
     let rec = deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast };
-    let mgr = if local { deadpool_postgres::Manager::from_config(pg, tokio_postgres::NoTls, rec) } else {
+    let mgr = if near_db { deadpool_postgres::Manager::from_config(pg, tokio_postgres::NoTls, rec) } else {
         // A database on another machine must use an encrypted, verified connection.
         pg.ssl_mode(SslMode::Require);
         let mut roots = rustls::RootCertStore::empty();
@@ -892,42 +967,84 @@ async fn serve(conf: &'static Conf, r: Router<Shared>) {
         deadpool_postgres::Manager::from_config(pg, tokio_postgres_rustls::MakeRustlsConnect::new(tls), rec)
     };
     let pool = deadpool_postgres::Pool::builder(mgr).max_size(16).build().unwrap_or_else(|_| stop("can't make the database pool"));
-    let c = pool.get().await.unwrap_or_else(|e| stop(&format!("can't reach the database: {e}")));
-    if std::env::args().nth(1).as_deref() == Some("setup") {
-        let v: String = sha(conf.schema.as_bytes()).iter().map(|x| format!("{x:02x}")).collect();
-        // All or nothing: if any old row breaks a new rule, nothing changes.
-        let all = format!("BEGIN; SET LOCAL statement_timeout = 0; {} DELETE FROM \"_kv_version\"; INSERT INTO \"_kv_version\" VALUES ('\\x{v}'); COMMIT;", conf.schema);
-        c.batch_execute(&all).await.unwrap_or_else(|e| stop(&match e.as_db_error() {
-            Some(d) if *d.code() == SqlState::NOT_NULL_VIOLATION => format!("nothing was changed. `{}` is a new required field, but {} already has rows. Give it a default, or make it optional with `?`", d.column().unwrap_or("?"), d.table().unwrap_or("the table").trim_start_matches("kv_")),
-            Some(d) if *d.code() == SqlState::CHECK_VIOLATION => format!("nothing was changed. Some rows in {} break the new limits ({})", d.table().unwrap_or("a table").trim_start_matches("kv_"), d.constraint().unwrap_or("?")),
-            Some(d) if *d.code() == SqlState::UNIQUE_VIOLATION => "nothing was changed. A field became unique, but some rows already share a value".into(),
-            Some(d) => format!("nothing was changed. {}", d.message()), None => format!("nothing was changed. {e}") }));
-        println!("database is ready");
+    let mut c = pool.get().await.unwrap_or_else(|e| stop(&format!("can't reach the database: {e}")));
+    let key = local.as_ref().map_or_else(|| std::env::var("KAVAL_KEY").unwrap_or_default(), |l| l.key.clone());
+    let why = |f: Fail| -> String { f.cause.unwrap_or(f.msg) };
+    let have: Option<Vec<u8>> = c.query_opt("SELECT \"schema\" FROM \"_kv_version\"", &[]).await.ok().flatten().map(|r| r.get(0));
+    if let Some(s) = saved {
+        if local.is_none() { stop("restore works with the built-in database"); }
+        if have.is_some() { stop("this data folder already has data. Set DATA_DIR to a new folder to restore into"); }
+        if s.app != conf.app { println!("note: this backup is from an app called {}", s.app); }
+        let r = engine::restore(&mut c, s).await;
+        match r { Ok(n) => println!("restored {n} rows. Start the app to use them"), Err(e) => { let m = format!("nothing was restored. {}", why(e)); let l = local.as_ref().map(|l| l.data.clone()); engine::close(); if let Some(d) = l { for f in ["db", "secret", "running"] { let p = d.join(f); let _ = std::fs::remove_dir_all(&p).or_else(|_| std::fs::remove_file(&p)); } } stop(&m) } }
+        return;
+    }
+    if word == "backup" {
+        let to = std::path::Path::new(&args[1]);
+        if to.exists() { stop("that file already exists"); }
+        if have.is_none() { stop("there is no data yet"); }
+        engine::backup(&mut c, conf.app, &key, to).await.unwrap_or_else(|e| stop(&why(e)));
+        println!("saved to {}. It holds everything, including the key to encrypted fields, so keep it private", to.display());
+        return;
+    }
+    let want = sha(conf.schema.as_bytes());
+    if have.as_ref() != Some(&want) {
+        if word == "user" || word.is_empty() && local.is_none() { stop("the database doesn't match this program yet, so run `setup` first"); }
+        // Before changing real data, keep a copy.
+        if let (Some(l), true) = (&local, have.is_some()) {
+            let d = l.data.join("backups");
+            let _ = std::fs::create_dir_all(&d);
+            let f = d.join(format!("before-update-{}.kvb", clock().strftime("%Y-%m-%d-%H%M%S")));
+            engine::backup(&mut c, conf.app, &key, &f).await.unwrap_or_else(|e| stop(&format!("couldn't back up before updating, so nothing was changed. {}", why(e))));
+            eprintln!("the program changed, so the data was backed up to {} first", f.display());
+        }
+        setup(&c, conf, &want).await;
+    }
+    if word == "setup" { println!("database is ready"); return; }
+    if word == "user" {
+        let (email, field, value) = (args[1].to_lowercase(), args[2].as_str(), args[3].as_str());
+        let Some((f, t)) = conf.user_fields.iter().find(|f| f.0 == field) else { stop(&format!("accounts have no field `{field}` that can be set here. Use one of: {}", conf.user_fields.iter().map(|f| f.0).collect::<Vec<_>>().join(", "))) };
+        if !t.split(", ").any(|x| x == value) { stop(&format!("`{field}` must be one of: {t}")); }
+        let n = c.execute(&format!("UPDATE {} SET \"{f}\" = $1::text::{} WHERE \"email\" = $2", conf.user_table, if *t == "true, false" { "boolean" } else { "text" }), &[&value, &email]).await.unwrap_or_else(|_| stop("that didn't work"));
+        println!("{}", if n == 1 { format!("{email}: {field} is now {value}") } else { stop("there is no account with that email") });
         return;
     }
     drop(c);
-    let v = sha(conf.schema.as_bytes());
-    let have = { let c = pool.get().await.unwrap_or_else(|_| stop("can't reach the database")); c.query_opt("SELECT \"schema\" FROM \"_kv_version\"", &[]).await.ok().flatten().map(|r| r.get::<_, Vec<u8>>(0)) };
-    if have != Some(v) { stop("the database doesn't match this program yet, so run `setup` first"); }
     let site = std::env::var("SITE_URL").unwrap_or_default().trim_end_matches('/').to_string();
-    let post = conf.email_from.map(|_| {
+    let site = if site.is_empty() && dev { format!("http://localhost:{}", std::env::var("PORT").unwrap_or_else(|_| "8080".into())) } else { site };
+    let post = conf.email_from.filter(|_| !(dev && std::env::var_os("SMTP_URL").is_none())).map(|_| {
         let near = |s: &str| ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| s == *h || s.starts_with(&format!("{h}:")) || s.starts_with(&format!("{h}/")) || s.starts_with(&format!("{h}?")));
         if !(site.starts_with("https://") || site.strip_prefix("http://").map_or(false, near)) { stop("this app sends email links, so SITE_URL must be its address, like https://example.com"); }
         let u = std::env::var("SMTP_URL").unwrap_or_else(|_| stop("this app sends email, so SMTP_URL must be set, like smtps://user:password@mail.example.com"));
         if !(u.starts_with("smtps://") || u.contains("tls=required") || u.strip_prefix("smtp://").map_or(false, |s| near(s.rsplit('@').next().unwrap_or("")))) { stop("email must be sent over an encrypted connection: use smtps://, or smtp:// with ?tls=required"); }
         Post::from_url(&u).unwrap_or_else(|_| stop("SMTP_URL is not valid")).build()
     });
-    let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let bind = std::env::var("BIND").unwrap_or_else(|_| match std::env::var("PORT") { Ok(p) if dev => format!("127.0.0.1:{p}"), Ok(p) => format!("0.0.0.0:{p}"), Err(_) => "127.0.0.1:8080".into() });
     let proxy = std::env::var("TRUSTED_PROXY").ok().map(|p| p.parse().unwrap_or_else(|_| stop("TRUSTED_PROXY must be an IP address")));
     let dummy = hash_now(&Secret(new_id().to_string())).unwrap_or_else(|_| stop("hashing failed"));
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let app = Arc::new(App { pool, conf, hits: Mutex::new(HashMap::new()), hashing: tokio::sync::Semaphore::new(cores), proxy, dummy, site, post, warned: Mutex::new(None) });
+    files(conf);
     let mut r = r;
     r = account_pages(account_api(r, conf), conf);
     let none = |st: u16, m: &'static str| move |_: Method| async move { let id = new_id(); reply(st, &json!({"error": m, "request": id}), id) };
     let r = r.fallback(none(404, "Not found")).method_not_allowed_fallback(none(405, "This address doesn't accept that method")).with_state(app);
     let l = tokio::net::TcpListener::bind(&bind).await.unwrap_or_else(|e| stop(&format!("can't listen on {bind}: {e}")));
-    eprintln!("{} is running on http://{bind}", conf.app);
-    let end = async { let _ = tokio::signal::ctrl_c().await; };
+    eprintln!("{} is running on http://{}", conf.app, bind.replace("127.0.0.1", "localhost"));
+    let (tell, told) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap_or_else(|_| stop("can't listen for signals"));
+        // While developing, closing our input means: stop now.
+        let input = async { if !dev { std::future::pending::<()>().await; } let mut b = [0u8; 64]; use tokio::io::AsyncReadExt; let mut i = tokio::io::stdin(); while i.read(&mut b).await.map_or(false, |n| n > 0) {} };
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {}, _ = input => {} }
+        let _ = tell.send(true);
+        // Requests in progress get a moment to finish.
+        tokio::time::sleep(Duration::from_secs(if dev { 1 } else { 15 })).await;
+        engine::close();
+        std::process::exit(0);
+    });
+    let mut told = told;
+    let end = async move { let _ = told.changed().await; };
     if let Err(e) = axum::serve(l, r.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(end).await { stop(&e.to_string()); }
+    engine::close();
 }

@@ -1,6 +1,6 @@
 """Attacks a running copy of examples/portal.kv over HTTP."""
 import http.client, json, subprocess, sys, threading, uuid, os, time
-HOST, PORT, DB, LOG = "127.0.0.1", 8099, os.environ["DATABASE_URL"], sys.argv[1]
+HOST, PORT, DB, LOG = "127.0.0.1", 8099, os.environ["TEST_DB"], sys.argv[1]
 bad = n = 0
 def req(m, p, body=None, tok=None, raw=None, h=None, at="/api"):
     p = at + p

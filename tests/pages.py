@@ -1,7 +1,7 @@
 """Attacks the pages of a running examples/portal.kv."""
 import base64, json, http.client, re, html, os, subprocess, sys, uuid
 from urllib.parse import urlencode
-bad = n = 0; DB = os.environ["DATABASE_URL"]; tag = uuid.uuid4().hex[:6]; PW = "correct horse 42"
+bad = n = 0; DB = os.environ["TEST_DB"]; tag = uuid.uuid4().hex[:6]; PW = "correct horse 42"
 def ok(name, c, info=""):
     global bad, n; n += 1; bad += not c; print(("  held  " if c else "BROKEN  ") + name + ("" if c else f"   {str(info)[:300]}"))
 def sql(q): return subprocess.run(["psql", DB, "-Atc", q], capture_output=True, text=True).stdout.strip()

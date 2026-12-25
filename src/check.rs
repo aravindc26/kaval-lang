@@ -12,9 +12,9 @@ const A09: &str = "A09 Logging Failures";
 const A10: &str = "A10 Mishandling of Exceptional Conditions";
 pub const MAX_LIST: i64 = 1000;
 
-pub struct Out { pub main: String, pub schema: String }
+pub struct Out { pub main: String, pub schema: String, pub js: String }
 
-struct Env { from: HashMap<String, Vec<(String, Ty)>>, vars: Vec<(String, Ty)>, public: bool, get: bool, pure: bool, cond: bool, ret: Ty, fns: usize, page: bool, at: String }
+pub struct Env { from: HashMap<String, Vec<(String, Ty)>>, vars: Vec<(String, Ty)>, public: bool, get: bool, pure: bool, cond: bool, ret: Ty, fns: usize, page: bool, at: String }
 /// A SQL query being built. `params` holds the Rust code for $1, $2, ...
 #[derive(Default)]
 struct Q { this: Option<(String, String)>, inner: Option<(String, String)>, params: Vec<String>, n: usize, rule: bool, public: bool }
@@ -28,11 +28,11 @@ impl Q {
 }
 
 pub struct C {
-    p: Program, enums: HashMap<String, Vec<String>>, shapes: HashMap<String, Vec<Param>>, tables: BTreeMap<String, Table>,
-    funcs: Vec<(String, Vec<Ty>, Ty)>, pub diags: Vec<Diag>, authority: BTreeSet<(String, Pos)>, user: String, pub gates: BTreeSet<String>, forms: BTreeSet<usize>, power: BTreeSet<(String, String, Pos)>, guesses: bool, fn_guess: BTreeSet<String>, login_page: Option<String>, menu: Vec<Stmt>, specs: Vec<(bool, Vec<String>, i64, String, String, Option<(i64, i64)>)>,
+    pub p: Program, pub enums: HashMap<String, Vec<String>>, pub shapes: HashMap<String, Vec<Param>>, pub tables: BTreeMap<String, Table>,
+    pub comps: HashMap<String, crate::ui::Comp>, pub asks: BTreeSet<usize>, pub js_fns: BTreeSet<String>, live: bool, pub funcs: Vec<(String, Vec<Ty>, Ty)>, pub diags: Vec<Diag>, authority: BTreeSet<(String, Pos)>, user: String, pub gates: BTreeSet<String>, forms: BTreeSet<usize>, power: BTreeSet<(String, String, Pos)>, guesses: bool, fn_guess: BTreeSet<String>, login_page: Option<String>, menu: Vec<Stmt>, specs: Vec<(bool, Vec<String>, i64, String, String, Option<(i64, i64)>)>,
 }
 
-fn tname(t: &Ty) -> String {
+pub fn tname(t: &Ty) -> String {
     let r = |n: &str, r: &Range| match r { Some((a, b)) => format!("{n}({a}..{b})"), None => n.to_string() };
     match t {
         Ty::Int(x) => r("Int", x), Ty::Money(x) => r("Money", x), Ty::Text(x) => r("Text", x), Ty::Email => "Email".into(), Ty::Bool => "Bool".into(),
@@ -41,12 +41,12 @@ fn tname(t: &Ty) -> String {
         Ty::List(t) => format!("[{}]", tname(t)), Ty::Opt(t) => format!("{}?", tname(t)), Ty::Ok => "Ok".into(), Ty::None => "none".into(), Ty::Err => "?".into(),
     }
 }
-fn base(t: &Ty) -> Ty {
+pub fn base(t: &Ty) -> Ty {
     match t { Ty::Int(_) => Ty::Int(None), Ty::Money(_) => Ty::Money(None), Ty::Text(_) | Ty::Email => Ty::Text(None), Ty::Opt(t) => base(t), t => t.clone() }
 }
-fn sealed(t: &Ty) -> bool { match t { Ty::Secret(_) | Ty::Password => true, Ty::Opt(t) | Ty::List(t) => sealed(t), _ => false } }
+pub fn sealed(t: &Ty) -> bool { match t { Ty::Secret(_) | Ty::Password => true, Ty::Opt(t) | Ty::List(t) => sealed(t), _ => false } }
 fn has_email(t: &Ty) -> bool { match t { Ty::Email => true, Ty::Opt(t) | Ty::List(t) => has_email(t), _ => false } }
-fn unopt(t: &Ty) -> &Ty { if let Ty::Opt(t) = t { t } else { t } }
+pub fn unopt(t: &Ty) -> &Ty { if let Ty::Opt(t) = t { t } else { t } }
 fn tbl(n: &str) -> String { format!("\"kv_{n}\"") }
 fn lit(s: &str) -> String { format!("{s:?}") }
 fn callerish(e: &Expr) -> bool { match &e.k { E::Caller => true, E::Field(i, _) => callerish(i), _ => false } }
@@ -92,16 +92,16 @@ fn returns(b: &[Stmt]) -> bool {
 
 impl C {
     pub fn new(p: Program) -> C {
-        C { p, enums: HashMap::new(), shapes: HashMap::new(), tables: BTreeMap::new(), funcs: vec![], diags: vec![], authority: BTreeSet::new(), user: String::new(), gates: BTreeSet::new(), forms: BTreeSet::new(), power: BTreeSet::new(), guesses: false, fn_guess: BTreeSet::new(), login_page: None, menu: vec![], specs: vec![] }
+        C { p, enums: HashMap::new(), shapes: HashMap::new(), tables: BTreeMap::new(), comps: HashMap::new(), asks: BTreeSet::new(), js_fns: BTreeSet::new(), live: false, funcs: vec![], diags: vec![], authority: BTreeSet::new(), user: String::new(), gates: BTreeSet::new(), forms: BTreeSet::new(), power: BTreeSet::new(), guesses: false, fn_guess: BTreeSet::new(), login_page: None, menu: vec![], specs: vec![] }
     }
-    fn d(&mut self, code: &'static str, owasp: &'static str, pos: Pos, msg: impl Into<String>, help: impl Into<String>) {
+    pub fn d(&mut self, code: &'static str, owasp: &'static str, pos: Pos, msg: impl Into<String>, help: impl Into<String>) {
         if !self.diags.iter().any(|x| x.code == code && x.pos == pos) { self.diags.push(Diag { code, owasp, pos, msg: msg.into(), help: help.into() }); }
     }
     fn mails(&self) -> bool { self.p.auth.as_ref().map_or(false, |a| a.email_from.is_some()) }
     pub fn program(&self) -> &Program { &self.p }
 
     // ---------- types ----------
-    fn resolve(&mut self, t: &Ty, pos: Pos, column: bool) -> Ty {
+    pub fn resolve(&mut self, t: &Ty, pos: Pos, column: bool) -> Ty {
         match t {
             Ty::Named(n) if self.enums.contains_key(n) => Ty::Enum(n.clone()),
             Ty::Named(n) if self.shapes.contains_key(n) => Ty::Shape(n.clone()),
@@ -155,7 +155,7 @@ impl C {
     fn cast(t: &Ty) -> &'static str {
         match unopt(t) { Ty::Int(_) | Ty::Money(_) => "bigint", Ty::Bool => "boolean", Ty::Id(_) => "uuid", Ty::DateTime => "timestamptz", Ty::Date => "date", Ty::Secret(_) => "bytea", _ => "text" }
     }
-    fn field(&self, table: &str, f: &str) -> Option<Ty> {
+    pub fn field(&self, table: &str, f: &str) -> Option<Ty> {
         match f { "id" => Some(Ty::Id(table.into())), "created_at" => Some(Ty::DateTime),
             _ => self.tables.get(table)?.fields.iter().find(|x| x.name == f).map(|x| x.ty.clone()) }
     }
@@ -166,7 +166,7 @@ impl C {
     }
 
     /// Check that `got` can be used where `want` is needed, and convert the code.
-    fn fit(&mut self, want: &Ty, got: &Ty, e: &Expr, c: String) -> String {
+    pub fn fit(&mut self, want: &Ty, got: &Ty, e: &Expr, c: String) -> String {
         if *want == Ty::Err || *got == Ty::Err { return c; }
         if let Ty::Opt(w) = want {
             return match got { Ty::None => "None".into(), Ty::Opt(g) => { self.fit(w, g, e, "x".into()); c } _ => format!("Some({})", self.fit(w, got, e, c)) };
@@ -200,7 +200,7 @@ impl C {
         }
         c
     }
-    fn comparable(&mut self, op: Op, a: &Ty, ae: &Expr, b: &Ty, be: &Expr, pos: Pos) {
+    pub fn comparable(&mut self, op: Op, a: &Ty, ae: &Expr, b: &Ty, be: &Expr, pos: Pos) {
         if *a == Ty::Err || *b == Ty::Err { return; }
         if sealed(a) || sealed(b) {
             return self.d("K201", A04, pos, "secrets can't be compared directly, because timing or errors could leak them", "use matches(secret, input)");
@@ -333,7 +333,7 @@ impl C {
             None => { self.d("K003", "", pos, format!("`{t}` has no field `{f}`"), ""); (Ty::Err, "NULL".into()) }
         }
     }
-    fn want_bool(&mut self, t: &Ty, e: &Expr) { if !matches!(t, Ty::Bool | Ty::Err) { self.d("K002", "", e.pos, format!("expected a yes/no value, found {}", tname(t)), ""); } }
+    pub fn want_bool(&mut self, t: &Ty, e: &Expr) { if !matches!(t, Ty::Bool | Ty::Err) { self.d("K002", "", e.pos, format!("expected a yes/no value, found {}", tname(t)), ""); } }
 
     /// The SQL condition for an action. `None` means no rule could ever allow it.
     fn access(&mut self, table: &str, act: Act, field: Option<&str>, q: &mut Q, alias: &str, env: &mut Env) -> Option<String> {
@@ -426,6 +426,8 @@ impl C {
                     t => { self.d("K002", "", e.pos, format!("{} has no field `{f}`", tname(&t)), ""); none }
                 }
             }
+            E::List(_) => { self.d("K002", "", e.pos, "lists like this only work inside a component", ""); none }
+            E::Ask(..) => { self.d("K002", "", e.pos, "`call` is for components, which run in the browser", "here you can use the database directly"); none }
             E::Not(a) => { let (t, c) = self.expr(a, env); self.want_bool(&t, a); (Ty::Bool, format!("(!{c})")) }
             E::Neg(a) => {
                 let (t, c) = self.expr(a, env);
@@ -561,6 +563,12 @@ impl C {
         match n {
             "now" => { if count(self, 0) { (Ty::DateTime, "cx_now".into()) } else { none } }
             "today" => { if count(self, 0) { (Ty::Date, "rt::day_of(cx_now)".into()) } else { none } }
+            "contains" => {
+                if !count(self, 2) { return none; }
+                let (a, b) = (self.fit(&Ty::Text(None), &v[0].0, &args[0], v[0].1.clone()), self.fit(&Ty::Text(None), &v[1].0, &args[1], v[1].1.clone()));
+                (Ty::Bool, format!("({a}).to_lowercase().contains(&({b}).to_lowercase())"))
+            }
+            "len" if v.len() == 1 && matches!(v[0].0, Ty::List(_)) => (Ty::Int(None), format!("(({}).len() as i64)", v[0].1)),
             "len" | "lower" => {
                 if !count(self, 1) { return none; }
                 let c = self.fit(&Ty::Text(None), &v[0].0, &args[0], v[0].1.clone());
@@ -578,7 +586,7 @@ impl C {
                 let Some(i) = self.funcs.iter().position(|f| f.0 == n) else {
                     if self.p.funcs.iter().any(|f| f.name == n) {
                         self.d("K303", A06, e.pos, format!("`{n}` is used before it is defined"), "a fn can only call fns written above it. This rules out endless recursion, so every request finishes");
-                    } else { self.d("K003", "", e.pos, format!("unknown function `{n}`"), "built in: now(), today(), len(text), lower(text), matches(secret, input)"); }
+                    } else { self.d("K003", "", e.pos, format!("unknown function `{n}`"), "built in: now(), today(), len(text), lower(text), contains(text, part), matches(secret, input)"); }
                     return none;
                 };
                 if i >= env.fns { self.d("K303", A06, e.pos, format!("`{n}` is used before it is defined"), "a fn can only call fns written above it"); return none; }
@@ -774,6 +782,22 @@ impl C {
                     }
                     let _ = writeln!(o, "cx.log({}, vec![{}]);", lit(m), a.join(", "));
                 }
+                S::Styled(st, i) => {
+                    let l: Vec<String> = st.iter().map(|(n, c)| { self.style_ok(n, s.pos); let on = match c { None => "true".into(), Some(c) => { let (t, x) = self.expr(c, env); self.want_bool(&t, c); x } }; format!("({}, {on})", lit(&format!("s_{n}"))) }).collect();
+                    let _ = writeln!(o, "{{ let l = [{}]; h.look(&l); }}", l.join(", "));
+                    o += &self.block(std::slice::from_ref(&**i), env);
+                }
+                S::Show(n, args, on, pos) => {
+                    let Some((ps, login)) = self.comps.get(n).map(|c| (c.params.clone(), c.login)) else { self.no_comp(n, *pos); continue };
+                    self.live = true;
+                    if !on.is_empty() { self.d("K002", "", *pos, "only a component can react to `on`", ""); }
+                    if let (true, Some(_)) = (env.public, login) { self.d("K103", A01, *pos, format!("`{n}` calls an endpoint that needs a login, but this page is public"), "remove `public` from the page, or make that endpoint public if everyone should use it"); }
+                    let mut j = vec![];
+                    for (f, x, p) in args { let (t, c) = self.expr(x, env); match ps.iter().find(|w| w.0 == *f) { Some(w) => { let c = self.fit(&w.1, &t, x, c); j.push(format!("{}: ({{ let x: {} = {c}; {} }})", lit(f), self.rty(&w.1), self.json(&w.1, "x"))); } None => self.d("K003", "", *p, format!("`{n}` has no input `{f}`"), "") } }
+                    for w in &ps { if !args.iter().any(|a| a.0 == w.0) { if matches!(w.1, Ty::Opt(_)) { j.push(format!("{}: rt::Value::Null", lit(&w.0))); } else { self.d("K002", "", *pos, format!("`{n}` needs `{}`", w.0), ""); } } }
+                    let _ = writeln!(o, "{{ let v = rt::json!({{ {} }}); h.island({}, &v); }}", j.join(", "), lit(n));
+                }
+                S::State(..) | S::OnStart(_) | S::Every(..) | S::Button(..) | S::Input(..) | S::Set(..) | S::Call(..) | S::Go(..) | S::Send(..) => self.d("K002", "", s.pos, "this only works inside a component", "write a `component`, and put it on the page with `show`"),
                 S::Title(v) | S::Heading(v) | S::Text(v) => {
                     let t = self.words(v, env);
                     let _ = writeln!(o, "{{ let s = {t}; h.{}(&s); }}", match &s.k { S::Title(_) => "title", S::Heading(_) => "heading", _ => "text" });
@@ -820,7 +844,7 @@ impl C {
         let p: Vec<String> = v.iter().map(|e| { let (t, c) = self.expr(e, env); self.show(&t, &c, e.pos) }).collect();
         format!("[{}].join(\" \")", p.join(", "))
     }
-    fn page_at(&mut self, path: &str, pos: Pos) -> Option<Route> {
+    pub fn page_at(&mut self, path: &str, pos: Pos) -> Option<Route> {
         if path == "/_account" || path == "/_forgot" && self.mails() { return Some(Route { at_most: None, public: false, method: "page".into(), path: path.into(), params: vec![], ret: Ty::Ok, body: vec![], pos }); }
         let r = self.p.routes.iter().find(|r| r.method == "page" && r.path == path).cloned();
         if r.is_none() { self.d("K003", "", pos, format!("there is no page `{path}`"), "write the path exactly as the page declares it, like /things/:id"); }
@@ -1057,7 +1081,7 @@ impl C {
         for (i, f) in self.p.funcs.clone().iter().enumerate() {
             let ps: Vec<Ty> = f.params.iter().map(|p| self.resolve(&p.ty, p.pos, false)).collect();
             let ret = self.resolve(&f.ret, f.pos, false);
-            if self.funcs.iter().any(|x| x.0 == f.name) || ["now", "today", "len", "lower", "matches"].contains(&f.name.as_str()) { self.d("K004", "", f.pos, format!("`{}` already exists", f.name), ""); }
+            if self.funcs.iter().any(|x| x.0 == f.name) || ["contains", "add", "remove", "replace", "now", "today", "len", "lower", "matches"].contains(&f.name.as_str()) { self.d("K004", "", f.pos, format!("`{}` already exists", f.name), ""); }
             let mut env = Env { from: HashMap::new(), vars: f.params.iter().zip(&ps).map(|(p, t)| (p.name.clone(), t.clone())).collect(), public: true, get: false, pure: true, cond: false, ret: ret.clone(), fns: i, page: false, at: String::new() };
             self.guesses = false;
             let b = self.block(&f.body, &mut env);
@@ -1067,6 +1091,9 @@ impl C {
             let _ = writeln!(body, "fn fn_{}(cx_now: rt::DateTime, {}) -> Result<{}, rt::Fail> {{\n{b}}}\n", f.name, sig.join(", "), self.rty(&ret));
             self.funcs.push((f.name.clone(), ps, ret));
         }
+        for s in &self.p.styles.clone() { if self.p.styles.iter().filter(|x| x.name == s.name && x.motion == s.motion).count() > 1 { self.d("K004", "", s.pos, format!("`{}` is already defined", s.name), ""); } }
+        let css = crate::css::build(&self.p.styles, &mut self.diags);
+        let ui = self.components();
         // Pages that need a login send people to the page that has the login form.
         fn login_in(b: &[Stmt]) -> bool { b.iter().any(|s| match &s.k { S::Form { kind, .. } => kind == "login", S::Box(_, b) => login_in(b), S::If(_, a, b) | S::For(_, _, a, b) => login_in(a) || login_in(b), _ => false }) }
         self.login_page = self.p.routes.iter().find(|r| r.method == "page" && r.public && login_in(&r.body) && r.params.iter().all(|p| matches!(p.ty, Ty::Opt(_)))).map(|r| r.path.clone());
@@ -1077,9 +1104,14 @@ impl C {
         let mut routes = String::new();
         let mut seen = BTreeSet::new();
         for (i, r) in self.p.routes.clone().iter().enumerate() { self.route(i, r, &mut seen, &mut body, &mut routes); }
+        for i in self.asks.clone() {
+            let Some((public, names, max, name, hide, at_most)) = self.specs.get(i).cloned() else { continue };
+            let write = self.p.routes[i].method != "get";
+            let _ = writeln!(routes, "    r = rt::call_route(r, \"/_call/{i}\", rt::Spec {{ name: {}, public: {public}, write: {write}, names: &[{}], url: &[], hide: &[{hide}], max: {}, at: {}, at_most: {at_most:?}, live: false }}, parse_{i}, run_{i});", lit(&name.replace("form ", "call ")), names.join(", "), max + 256, lit(name.trim_start_matches("form ")));
+        }
         for i in self.forms.clone() {
             let Some((public, names, max, name, hide, at_most)) = self.specs.get(i).cloned() else { continue };
-            let _ = writeln!(routes, "    r = rt::form_route(r, \"/_form/{i}\", rt::Spec {{ name: {}, public: {public}, write: true, names: &[{}], url: &[], hide: &[{hide}], max: {}, at: {}, at_most: {at_most:?} }}, parse_{i}, run_{i});", lit(&name), names.join(", "), max + 4096, lit(name.trim_start_matches("form ")));
+            let _ = writeln!(routes, "    r = rt::form_route(r, \"/_form/{i}\", rt::Spec {{ name: {}, public: {public}, write: true, names: &[{}], url: &[], hide: &[{hide}], max: {}, at: {}, at_most: {at_most:?}, live: false }}, parse_{i}, run_{i});", lit(&name), names.join(", "), max + 4096, lit(name.trim_start_matches("form ")));
         }
         if auth.signup.is_some() { self.signup(&auth, &user, &mut body, &mut routes); }
 
@@ -1101,7 +1133,7 @@ impl C {
         }
         self.diags.sort_by_key(|d| d.pos);
         if !self.diags.is_empty() { return None; }
-        Some(Out { schema: self.schema(&order), main: self.main(&auth, body, routes) })
+        Some(Out { schema: self.schema(&order), main: self.main(&auth, body, routes, &css, &ui), js: ui })
     }
 
     fn order(&mut self, ta: &[Table]) -> Vec<String> {
@@ -1175,7 +1207,9 @@ impl C {
         let lets: String = r.params.iter().map(|p| format!("let v_{0} = p.v_{0}.clone();\n", p.name)).collect();
         let mut env = Env { from: HashMap::new(), vars, public: r.public, get, pure: false, cond: false, ret: ret.clone(), fns: self.p.funcs.len(), page, at: at.clone() };
         self.guesses = false;
+        self.live = false;
         let mut b = self.block(&r.body, &mut env);
+        let live = page && self.live;
         if self.guesses && r.at_most.is_none() { self.d("K304", A07, r.pos, "people can guess this secret as often as they like", "add a limit before the `{`, like `at most 5 per 15 minutes`"); }
         if page {
             if !matches!(r.body.iter().find(|s| !matches!(s.k, S::Let(..) | S::Require(..))).map(|s| &s.k), Some(S::Title(_))) { self.d("K005", "", r.pos, "this page has no title", "start it with `title \"...\"`, so screen readers and browser tabs can name it"); }
@@ -1187,7 +1221,7 @@ impl C {
             if r.public { "" } else { "let caller = who.ok_or_else(rt::no_login)?;\n" });
         let axum = if page { axum } else { format!("/api{axum}") };
         let u: Vec<String> = url.iter().map(|(n, a)| format!("({}, {})", lit(a), lit(n))).collect();
-        let _ = writeln!(routes, "    r = rt::route(r, {}, {}, rt::Spec {{ name: {}, public: {}, write: {}, names: &[{}], url: &[{}], hide: &[], max: {}, at: {}, at_most: {:?} }}, parse_{i}, run_{i});",
+        let _ = writeln!(routes, "    r = rt::route(r, {}, {}, rt::Spec {{ name: {}, public: {}, write: {}, names: &[{}], url: &[{}], hide: &[], max: {}, at: {}, at_most: {:?}, live: {live} }}, parse_{i}, run_{i});",
             lit(&r.method), lit(&axum), lit(&format!("{} {}", r.method, r.path)), r.public, !get, names.join(", "), u.join(", "), max.min(10_000_000), lit(&at), r.at_most);
         self.specs.push((r.public, r.params.iter().map(|p| lit(&p.name)).collect(), max.min(10_000_000), format!("form {} {}", r.method, r.path), hide.join(", "), r.at_most));
     }
@@ -1227,12 +1261,12 @@ impl C {
                 lit(&format!("SELECT count(*) FROM {} WHERE \"email\" = $1 AND \"_confirmed\"", tbl(&user.name))), lit(&format!("DELETE FROM {} WHERE \"email\" = $1 AND NOT \"_confirmed\"", tbl(&user.name)))) } else { String::new() },
             lit(&sq), refs.join(", "), lit(&user.name),
             if self.mails() { "cx.link(\"confirm\", id, &email).await?; return Ok(rt::json!({\"ok\": true}));" } else { "return Ok(rt::json!({\"id\": id}));" });
-        let _ = writeln!(routes, "    r = rt::route(r, \"post\", \"/api/auth/signup\", rt::Spec {{ name: \"post /auth/signup\", public: true, write: true, names: &[{}], url: &[], hide: &[], max: {max}, at: \"signup\", at_most: None }}, parse_signup, run_signup);", names.join(", "));
-        let _ = writeln!(routes, "    r = rt::form_route(r, \"/_form/signup\", rt::Spec {{ name: \"form signup\", public: true, write: true, names: &[{}], url: &[], hide: &[\"password\"{}], max: {}, at: \"signup\", at_most: None }}, parse_signup, run_signup);", names.join(", "), extra.iter().filter(|f| sealed(&f.ty)).map(|f| format!(", {}", lit(&f.name))).collect::<String>(), max + 4096);
+        let _ = writeln!(routes, "    r = rt::route(r, \"post\", \"/api/auth/signup\", rt::Spec {{ name: \"post /auth/signup\", public: true, write: true, names: &[{}], url: &[], hide: &[], max: {max}, at: \"signup\", at_most: None, live: false }}, parse_signup, run_signup);", names.join(", "));
+        let _ = writeln!(routes, "    r = rt::form_route(r, \"/_form/signup\", rt::Spec {{ name: \"form signup\", public: true, write: true, names: &[{}], url: &[], hide: &[\"password\"{}], max: {}, at: \"signup\", at_most: None, live: false }}, parse_signup, run_signup);", names.join(", "), extra.iter().filter(|f| sealed(&f.ty)).map(|f| format!(", {}", lit(&f.name))).collect::<String>(), max + 4096);
     }
 
-    fn main(&self, a: &Auth, body: String, routes: String) -> String {
-        let mut o = String::from("// Generated by kaval. Do not edit: change the .kv file and build again.\n#![forbid(unsafe_code)]\n#![allow(warnings)]\nmod rt;\n\n");
+    fn main(&self, a: &Auth, body: String, routes: String, css: &str, js: &str) -> String {
+        let mut o = String::from("// Generated by kaval. Do not edit: change the .kv file and build again.\n#![forbid(unsafe_code)]\n#![allow(warnings)]\nuse kaval_rt as rt;\n\n");
         for (n, v) in self.enums.iter().collect::<BTreeMap<_, _>>() {
             let _ = write!(o, "#[derive(Clone, Copy, PartialEq)]\nenum E_{n} {{ {} }}\nimpl E_{n} {{\n  fn as_str(self) -> &'static str {{ match self {{ {} }} }}\n  fn parse(s: &str) -> Option<Self> {{ match s {{ {}, _ => None }} }}\n}}\n\n",
                 v.iter().map(|x| format!("V_{x}")).collect::<Vec<_>>().join(", "), v.iter().map(|x| format!("Self::V_{x} => {}", lit(x))).collect::<Vec<_>>().join(", "),
@@ -1257,8 +1291,9 @@ impl C {
         }
         let (r, at) = (self.p.rate.unwrap(), a.attempts.unwrap());
         let secrets = self.tables.values().any(|t| t.fields.iter().any(|f| matches!(unopt(&f.ty), Ty::Secret(_))));
-        let _ = write!(o, "{body}static CONF: rt::Conf = rt::Conf {{ app: {}, user_table: {}, rate: ({}, {}), timeout: {}, session: {}, attempts: ({}, {}), pw_min: {}, needs_key: {}, email_from: {:?}, link_secs: {}, two_step: {}, alerts: {:?}, login_page: {}, accent: {}, schema: include_str!(\"../schema.sql\") }};\n\nfn main() {{\n    rt::start(&CONF, |mut r| {{\n{routes}    r }});\n}}\n",
-            lit(self.p.name.as_ref().unwrap()), lit(&tbl(&self.user)), r.0, r.1, self.p.timeout.unwrap(), a.session_secs.unwrap(), at.0, at.1, a.pw_min.unwrap(), secrets || a.two_step, a.email_from, a.link_secs.unwrap_or(0), a.two_step, self.p.alerts, lit(self.login_page.as_deref().unwrap_or("/")), lit(self.p.accent.as_deref().unwrap_or("#0b6b5c")));
+        let _ = write!(o, "{body}static CONF: rt::Conf = rt::Conf {{ app: {}, user_table: {}, rate: ({}, {}), timeout: {}, session: {}, attempts: ({}, {}), pw_min: {}, needs_key: {}, email_from: {:?}, link_secs: {}, two_step: {}, alerts: {:?}, login_page: {}, accent: {}, css: {}, js: {}, schema: include_str!(\"schema.sql\"), user_fields: &[{}] }};\n\nfn main() {{\n    rt::start(&CONF, |mut r| {{\n{routes}    r }});\n}}\n",
+            lit(self.p.name.as_ref().unwrap()), lit(&tbl(&self.user)), r.0, r.1, self.p.timeout.unwrap(), a.session_secs.unwrap(), at.0, at.1, a.pw_min.unwrap(), secrets || a.two_step, a.email_from, a.link_secs.unwrap_or(0), a.two_step, self.p.alerts, lit(self.login_page.as_deref().unwrap_or("/")), lit(self.p.accent.as_deref().unwrap_or("#0b6b5c")), lit(css), lit(js),
+            self.tables[&self.user].fields.iter().filter_map(|f| match &f.ty { Ty::Bool => Some(format!("({}, \"true, false\")", lit(&f.name))), Ty::Enum(e) => Some(format!("({}, {})", lit(&f.name), lit(&self.enums[e].join(", ")))), _ => None }).collect::<Vec<_>>().join(", "));
         o
     }
 
@@ -1308,7 +1343,7 @@ impl C {
             format!("TABLE IF NOT EXISTS \"_kv_link\" (\"token\" bytea PRIMARY KEY, \"kind\" text NOT NULL, \"user\" {u}, \"expires\" timestamptz NOT NULL)"),
             format!("TABLE IF NOT EXISTS \"_kv_two_step\" (\"user\" uuid PRIMARY KEY REFERENCES {} (\"id\") ON DELETE CASCADE, \"secret\" bytea NOT NULL, \"on\" boolean NOT NULL DEFAULT false, \"last\" bigint NOT NULL DEFAULT 0)", tbl(&self.user)),
             format!("TABLE IF NOT EXISTS \"_kv_recovery\" (\"code\" bytea PRIMARY KEY, \"user\" {u})"),
-            "TABLE IF NOT EXISTS \"_kv_version\" (\"schema\" bytea NOT NULL)".into(),
+            "TABLE IF NOT EXISTS \"_kv_version\" (\"schema\" bytea NOT NULL, \"source\" text)".into(),
         ] { let _ = writeln!(o, "CREATE {x};"); }
         o
     }

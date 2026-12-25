@@ -41,6 +41,9 @@ pub enum E {
     Shape(String, Fields),
     ElseFail(Box<Expr>, i64, String),
     ElseVal(Box<Expr>, Box<Expr>),
+    List(Vec<Expr>),
+    /// `call post /notes (title)`: the browser asks the app for something
+    Ask(String, String, Fields),
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +56,13 @@ pub enum S {
     // pages only
     Title(Vec<Expr>), Heading(Vec<Expr>), Text(Vec<Expr>), Box(&'static str, Vec<Stmt>),
     Link(Vec<Expr>, Goto), For(String, Expr, Vec<Stmt>, Vec<Stmt>),
+    Styled(Vec<(String, Option<Expr>)>, Box<Stmt>),
+    Show(String, Fields, Vec<(String, Option<String>, Vec<Stmt>)>, Pos),
+    // inside components only
+    State(String, Option<Ty>, Expr), OnStart(Vec<Stmt>), Every(i64, Vec<Stmt>),
+    Button(Vec<Expr>, Vec<Stmt>), Input(Item, Vec<Stmt>),
+    // what happens on a click
+    Set(String, Expr), Call(Option<String>, Expr, Option<Vec<Stmt>>), Go(String, Fields), Send(String, Option<Expr>),
     Form { kind: String, path: String, items: Vec<Item>, button: Option<String>, then: Option<String> },
 }
 
@@ -90,8 +100,15 @@ pub struct Route { pub at_most: Option<(i64, i64)>, pub public: bool, pub method
 #[derive(Clone, Debug)]
 pub struct Func { pub name: String, pub params: Vec<Param>, pub ret: Ty, pub body: Vec<Stmt>, pub pos: Pos }
 
+#[derive(Clone, Debug)]
+pub struct Component { pub name: String, pub params: Vec<Param>, pub sends: Vec<(String, Option<Ty>)>, pub body: Vec<Stmt>, pub pos: Pos }
+/// `raw` is checked line by line before any of it is used.
+#[derive(Clone, Debug)]
+pub struct Style { pub name: String, pub motion: bool, pub raw: String, pub pos: Pos }
+
 #[derive(Default, Debug)]
 pub struct Program {
+    pub components: Vec<Component>, pub styles: Vec<Style>,
     pub name: Option<String>, pub rate: Option<(i64, i64)>, pub timeout: Option<i64>, pub auth: Option<Auth>,
     pub enums: Vec<(String, Vec<String>, Pos)>, pub shapes: Vec<(String, Vec<Param>, Pos)>,
     pub tables: Vec<Table>, pub routes: Vec<Route>, pub menu: Vec<Stmt>, pub accent: Option<String>, pub alerts: Option<String>, pub funcs: Vec<Func>,

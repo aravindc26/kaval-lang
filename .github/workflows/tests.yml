@@ -9,10 +9,10 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env: { POSTGRES_PASSWORD: postgres }
         ports: ["5432:5432"]
         options: --health-cmd pg_isready --health-interval 2s --health-retries 20
@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: pip install playwright && playwright install --with-deps chromium
-      - run: tests/run.sh postgres://postgres:postgres@localhost:5432
+      - run: sudo apt-get update -q && sudo apt-get install -yq bison flex perl postgresql-client
+      - run: bundle/build.sh /tmp/kv
+      - run: tests/run.sh /tmp/kv postgres://postgres:postgres@localhost:5432
   packages:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -28,4 +30,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo install cargo-audit --locked
-      - run: mkdir /tmp/app && cp runtime/Cargo.lock.in /tmp/app/Cargo.lock && cargo audit --deny warnings -f /tmp/app/Cargo.lock
+      - run: cargo audit --deny warnings -f runtime/Cargo.lock

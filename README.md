@@ -2,10 +2,10 @@
 
 # Kaval (working name)
 
-A small typed language for web apps: database, backend and pages in one file. It compiles to Rust.
+**The secure language for web apps.** Database, backend, screens and styles in one file, and one install.
 If a listed security check is missing, the program does not compile.
 
-**Status: v0.2, a prototype.** Tested, but not proven and not reviewed by an outside security expert. Don't put real customer data in it yet.
+**Status: v0.3, an early version.** Heavily tested, but no outside security expert has reviewed it yet. Don't put real customer data in it until that is done.
 
 ## What it looks like
 
@@ -46,30 +46,33 @@ The form builds itself from the endpoint: the right boxes, limits and labels. If
 
 ## Try it
 
-You need Rust and Postgres.
+There is no ready-made download yet. Today you build the install once from this repo (Linux; it needs Rust, a C compiler, bison, flex and perl):
 
 ```
-cargo build --release
-./target/release/kaval check examples/portal.kv          # find problems
-./target/release/kaval audit examples/portal.kv          # who can do what
-./target/release/kaval build examples/portal.kv my-app   # make the program
-
-export DATABASE_URL=postgres://user@localhost/portal
-export KAVAL_KEY=$(openssl rand -hex 32)                 # keep this safe
-./my-app/target/release/kaval-app setup                  # make the tables
-./my-app/target/release/kaval-app                        # open http://localhost:8080
+bundle/build.sh ~/kaval && export PATH=~/kaval/bin:$PATH
 ```
 
-`check --json` prints errors in a form an AI tool can read and fix.
+After that Kaval needs nothing else. The database is included.
 
-When you change a program, run `setup` again. It adds new tables and fields, applies new limits, and keeps your data. If a change would lose or break existing rows, it says why and changes nothing.
+```
+kaval new notes && cd notes
+kaval run          # opens on http://localhost:8080 and updates as you edit
+kaval check        # find problems (--json for AI tools)
+kaval audit        # who can do what
+kaval build        # one file to put on a server
+```
 
-If you use `email_from`, also set `SITE_URL` (like `https://example.com`) and `SMTP_URL` (like `smtps://user:password@mail.example.com`).
+On the server, run that one file. It keeps its data in the folder `DATA_DIR`, and starts and stops its own database.
 
-Other settings: `BIND` (address to listen on) and `TRUSTED_PROXY` (your proxy's IP). The app speaks plain HTTP, so put an HTTPS proxy in front of it. The proxy must set `X-Forwarded-For`, and `TRUSTED_PROXY` must be set, or all visitors share one request limit.
+```
+./notes backup today.kvb           # also works while the app runs
+./notes restore today.kvb          # into a new, empty DATA_DIR
+./notes user me@x.com role admin   # make the first admin
+```
 
-There is no admin at first. Set one directly in the database:
-`update "kv_User" set role = 'admin' where email = '...'`
+To update an app, replace the file and start it again. If the tables changed, it takes a backup first, keeps your data, and refuses changes that would lose or break rows.
+
+Settings: `PORT` or `BIND`, `DATA_DIR`, and for emails `SITE_URL` (like `https://example.com`) and `SMTP_URL`. The app speaks plain HTTP, so put an HTTPS proxy in front of it and set `TRUSTED_PROXY` to the proxy's IP, or all visitors share one request limit.
 
 ## The language
 
@@ -159,15 +162,63 @@ table User {
 | Built-in pages | `link "Account" to /_account` (password, two-step login). `/_forgot` is linked from the login form when emails are on |
 | Whole app | `menu { ... }` and `accent "#0b6b5c"` |
 
+### Components
+
+Components run in the browser. They are written in Kaval too, and become plain JavaScript.
+
+```
+style Done { opacity: .5; text-decoration: line-through }
+
+component NoteRow (note: Note) sends removed(Note) {
+  card style Done if note.done {
+    heading note.title
+    button "Delete" {
+      call delete /notes/:id (id: note.id)
+      send removed(note)
+    }
+  }
+}
+
+component Board (start: [Note]) {
+  state notes = start
+  state title = ""
+
+  for note in notes {
+    show NoteRow (note) on removed n { notes = remove(notes, n) }
+  } empty { text "No notes yet." }
+
+  input title
+  button "Add" {
+    let note = call post /notes (title)
+    notes = add(notes, note)
+    title = ""
+  }
+}
+
+page / { title "Notes" show Board (start: all Note limit 100) }
+```
+
+| Part | Example |
+|---|---|
+| Memory | `state open = false`, changed with `open = true` |
+| Ask the app | `let note = call post /notes (title) else { problem = error }` |
+| Move | `go to /note/:id (id: note.id)` |
+| Timing | `on start { ... }` `every 10 seconds { ... }` |
+| Tell the parent | `sends removed(Note)`, `send removed(note)`, `show Row (note) on removed n { ... }` |
+| Lists | `add` `remove` `replace` `len`, and `for note in notes where contains(note.title, search)` |
+| Style | normal CSS settings, with `on hover`, `on phone`, `on dark` and more. A style named `Button`, `Card`, `Page` and so on changes all of them |
+
+What the compiler refuses: raw HTML, outside scripts and files, secrets in the browser, addresses made from data, calls to endpoints that don't exist, and login-only calls on public pages. The browser is also told to run only Kaval's own script and to talk only to your app.
+
 ## OWASP Top 10 (2025)
 
 | | How it is handled |
 |---|---|
 | A01 Access control | **Compiler.** Closed until a rule opens it. Rules must check the caller. People can't set their own role or owner. Forms sent from other sites are refused. |
 | A02 Misconfiguration | **Runtime.** Safe headers, no debug mode, refuses to start in an unsafe setup. Your server and proxy are up to you. |
-| A03 Supply chain | **Partly.** Programs can't import packages. Rust packages are locked to exact versions, but still need updates. |
-| A04 Cryptography | **Both.** Argon2id passwords, encrypted `Secret` columns, verified TLS to a remote database. Secrets can't be returned, logged or compared. |
-| A05 Injection | **Compiler.** No way to write raw SQL, HTML, scripts or shell commands. Pages carry no scripts, and the browser is told to run none. |
+| A03 Supply chain | **Partly.** Programs can't import packages. The parts inside Kaval are locked to exact versions, but still need updates. |
+| A04 Cryptography | **Both.** Argon2id passwords, encrypted `Secret` columns, Secrets can't be returned, logged or compared. |
+| A05 Injection | **Compiler.** No way to write raw SQL, HTML, scripts or shell commands. Pages without components run no scripts at all. Pages with components run only Kaval's own. |
 | A06 Insecure design | **Partly.** Limits are required on inputs, lists, requests and time. Two requests can't race each other. It can't judge your business rules. |
 | A07 Login | **Both.** Guess limits that can't be used to lock people out, session expiry, minimum length, email checks, password reset, two-step login. |
 | A08 Integrity | **Partly.** Locked builds and strict input. Signing and releasing are up to you. |
@@ -179,24 +230,19 @@ table User {
 - **A wrong rule still compiles.** An endpoint named in `only in` is trusted to use its rule well, so read those endpoints too. `allow read for everyone` is legal. Read the `kaval audit` output.
 - Without `email_from`, signup reveals that an address is taken, and addresses are not checked. `unique` fields always reveal that a value is taken.
 - Someone guessing from the same network as the owner can block logins from that network for a while.
-- `setup` can't rename a field or change its type. Add a new field instead.
-- Pages have no live updates or animation: every click loads a page. There are no images yet, and one fixed look with your colour.
+- An update can't rename a field or change its type. Add a new field instead.
+- No images and no outside JavaScript libraries yet.
 - The login cookie needs HTTPS. `localhost` works in Chrome and Firefox, but not in every browser.
 - No outside calls, file uploads, payments or custom emails yet.
 
 ## Tests
 
 ```
-python3 tests/reject.py ./target/release/kaval                      # insecure programs that must not compile
-python3 tests/fuzz.py ./target/release/kaval 4000 /tmp/fuzz 40      # randomly broken programs
-python3 tests/attack.py app.log                                     # attacks on a running portal, port 8099
-python3 tests/pages.py my-app/src/main.rs                            # attacks on the pages
-tests/change.sh ./target/release/kaval postgres://.../empty          # changing a program that has data
-python3 tests/accounts.py app.log                                   # email, reset, two-step and lock-out, on tests/mail.kv
-python3 tests/browser.py /tmp                                       # a person using it, needs Playwright
-python3 tests/smoke.py                                              # every endpoint of tests/everything.kv, port 8099
+bundle/build.sh /tmp/kv && tests/run.sh /tmp/kv
 ```
+
+One command for everything: unsafe programs that must be refused, attacks on running apps, a person using them in a real browser, crashes, backups, updates, and thousands of randomly broken programs.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The parts inside, such as Rust and PostgreSQL, have their own open licences, listed in `CREDITS.md` of the install.

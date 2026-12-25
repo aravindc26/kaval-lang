@@ -26,5 +26,10 @@ button.quiet { margin-top: 0; color: var(--accent); background: transparent; }
 .note { padding: .7rem .9rem; border-radius: .4rem; border: 1px solid; margin-bottom: 1rem; }
 .bad { color: #8c1d18; border-color: #d9a5a2; background: #fdf3f2; }
 .good { color: #14532d; border-color: #a3cdb1; background: #f1f9f3; }
+.live { display: contents; }
+[aria-invalid=true] { border-color: #b3261e !important; }
+button:disabled, button[aria-disabled=true] { opacity: .55; cursor: default; }
+.live button { margin: 0 .5rem .5rem 0; }
+.live p + button, .live input + button, .live select + button, .live textarea + button { margin-top: .9rem; }
 .qr { display: block; width: 13rem; margin: 1rem 0; border: 1px solid #dde3e0; }
 form > small { display: block; margin-top: .3rem; }
